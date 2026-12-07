@@ -92,7 +92,6 @@ CREATE TABLE IF NOT EXISTS champion.raw_equity_ohlc
 ENGINE = ReplacingMergeTree(ingest_time)
 PARTITION BY toYYYYMM(TradDt)
 ORDER BY (TckrSymb, FinInstrmId, TradDt)
-TTL TradDt + INTERVAL 5 YEAR DELETE
 SETTINGS
     index_granularity = 8192;
 
@@ -167,10 +166,9 @@ CREATE TABLE IF NOT EXISTS champion.normalized_equity_ohlc
 ENGINE = ReplacingMergeTree(ingest_time)
 PARTITION BY toYYYYMM(TradDt)
 ORDER BY (TckrSymb, FinInstrmId, TradDt)
-TTL TradDt + INTERVAL 3 YEAR DELETE
 SETTINGS
     index_granularity = 8192,
-    max_parts_in_total = 500;
+    max_parts_in_total = 5000;
 
 -- Selective indices for late-arriving data joins
 
@@ -618,8 +616,7 @@ CREATE TABLE IF NOT EXISTS champion.quarterly_financials
 )
 ENGINE = ReplacingMergeTree(ingest_time)
 PARTITION BY toYear(period_end_date)
-ORDER BY (symbol, period_end_date, statement_type, ingest_time)
-TTL period_end_date + INTERVAL 10 YEAR DELETE
+ORDER BY (symbol, period_end_date, statement_type)
 SETTINGS
     index_granularity = 8192;
 

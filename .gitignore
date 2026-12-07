@@ -30,13 +30,16 @@ ENV/
 # IDE
 .vscode/
 .idea/
+.vs/
 *.swp
 *.swo
 *~
 
 # Testing
 .pytest_cache/
+.pytest_data/
 .coverage
+.coverage.*
 htmlcov/
 .tox/
 .mypy_cache/
@@ -45,7 +48,6 @@ htmlcov/
 # Environment files
 .env
 .env.*
-.venv/
 
 # Data files (exclude actual data but keep structure)
 data/lake/**/*.parquet
@@ -57,9 +59,18 @@ data/lake/**/_temporary/
 data/deals/
 data/indices/
 data/
+*.parquet
 
-# MLflow artifacts
+# MLflow & Prefect artifacts
 mlruns/
+mlartifacts/
+.prefect/
+.prefectignore
+
+# Local databases & runtime state
+*.db
+*.sqlite
+*.sqlite3
 
 # Quarantine data
 data/lake/quarantine/*.parquet

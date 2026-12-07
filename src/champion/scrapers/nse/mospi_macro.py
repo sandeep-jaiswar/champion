@@ -1,18 +1,16 @@
-"""MOSPI macro data scraper for CPI, WPI, and other price indices.
+"""MOSPI macro data scraper for CPI, IIP, and GDP indicators (2015 to present).
 
-Ministry of Statistics and Programme Implementation (MOSPI):
-- Consumer Price Index (CPI)
-- Wholesale Price Index (WPI)
-- Industrial Production Index (IIP)
-- Employment data
-
-Note: MOSPI data is typically available through their website.
-For production, we may need to adapt based on actual MOSPI API availability.
+Fetches official India macroeconomic series from:
+- FRED (OECD/MoSPI series: CPI All Items, CPI YoY Inflation, IIP, Nominal GDP)
+- World Bank Open Data API (India annual GDP growth %, CPI inflation %, GDP USD, Current Account % GDP)
 """
 
+from __future__ import annotations
+
+import csv
 import json
-import time
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -25,57 +23,192 @@ from champion.utils.metrics import files_downloaded, scrape_duration
 
 logger = get_logger(__name__)
 
+FRED_GRAPH_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+WB_INDICATOR_URL = "https://api.worldbank.org/v2/country/IND/indicator/{code}"
+
+MOSPI_FRED_SERIES: dict[str, dict[str, str]] = {
+    "CPI_COMBINED": {
+        "fred_id": "INDCPIALLMINMEI",
+        "name": "Consumer Price Index - All Items (India)",
+        "category": "INFLATION",
+        "unit": "Index (2015=100)",
+        "frequency": "MONTHLY",
+    },
+    "CPI_INFLATION_YOY": {
+        "fred_id": "CPALTT01INM659N",
+        "name": "Consumer Price Inflation YoY (India)",
+        "category": "INFLATION",
+        "unit": "%",
+        "frequency": "MONTHLY",
+    },
+    "IIP_GENERAL": {
+        "fred_id": "INDPROINDMISMEI",
+        "name": "Index of Industrial Production - Total Industry (India)",
+        "category": "PRODUCTION",
+        "unit": "Index (2015=100)",
+        "frequency": "MONTHLY",
+    },
+    "GDP_NOMINAL_QTR": {
+        "fred_id": "INDGDPNQDSMEI",
+        "name": "Nominal GDP - Quarterly (India)",
+        "category": "GDP",
+        "unit": "INR",
+        "frequency": "QUARTERLY",
+    },
+}
+
+MOSPI_WB_SERIES: dict[str, dict[str, str]] = {
+    "GDP_GROWTH_ANNUAL": {
+        "wb_id": "NY.GDP.MKTP.KD.ZG",
+        "name": "Real GDP Growth Annual % (India)",
+        "category": "GDP",
+        "unit": "%",
+        "frequency": "ANNUAL",
+    },
+    "GDP_CURRENT_USD": {
+        "wb_id": "NY.GDP.MKTP.CD",
+        "name": "Nominal GDP Current USD (India)",
+        "category": "GDP",
+        "unit": "USD",
+        "frequency": "ANNUAL",
+    },
+    "CPI_INFLATION_ANNUAL": {
+        "wb_id": "FP.CPI.TOTL.ZG",
+        "name": "Consumer Price Inflation Annual % (India)",
+        "category": "INFLATION",
+        "unit": "%",
+        "frequency": "ANNUAL",
+    },
+    "CURRENT_ACCOUNT_PCT_GDP": {
+        "wb_id": "BN.CAB.XOKA.GD.ZS",
+        "name": "Current Account Balance (% of GDP, India)",
+        "category": "EXTERNAL",
+        "unit": "% of GDP",
+        "frequency": "ANNUAL",
+    },
+}
+
 
 class MOSPIMacroScraper(BaseScraper):
-    """Scraper for MOSPI macroeconomic indicators."""
+    """Scraper for MoSPI/India real macroeconomic indicators."""
 
     def __init__(self) -> None:
         """Initialize MOSPI macro scraper."""
         super().__init__("mospi_macro")
         self.session: httpx.Client | None = None
 
-    def _establish_session(self) -> httpx.Client:
-        """Establish session with MOSPI website.
-
-        Returns:
-            httpx.Client with active session
-        """
+    def _get_session(self) -> httpx.Client:
         if self.session is None:
             self.session = httpx.Client(
                 follow_redirects=True,
-                timeout=config.scraper.timeout,
+                timeout=30.0,
+                headers={"User-Agent": config.scraper.user_agent},
             )
-
-            # Visit main page to establish session
-            try:
-                self.logger.info("Establishing session with MOSPI")
-                self.session.get(
-                    "https://mospi.gov.in/",
-                    headers={"User-Agent": config.scraper.user_agent},
-                )
-                time.sleep(1)  # Rate limiting
-            except Exception as e:
-                self.logger.warning("Failed to establish MOSPI session", error=str(e))
-
         return self.session
+
+    def _fetch_fred_series(
+        self,
+        code: str,
+        meta: dict[str, str],
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[dict[str, Any]]:
+        client = self._get_session()
+        url = f"{FRED_GRAPH_URL}?id={meta['fred_id']}&cosd={start_date.strftime('%Y-%m-%d')}"
+        resp = client.get(url)
+        resp.raise_for_status()
+
+        rows: list[dict[str, Any]] = []
+        reader = csv.reader(StringIO(resp.text))
+        _header = next(reader, None)
+        start_d = start_date.date()
+        end_d = end_date.date()
+
+        for row in reader:
+            if len(row) < 2:
+                continue
+            obs_str, val_str = row[0].strip(), row[1].strip()
+            if not obs_str or not val_str or val_str == ".":
+                continue
+            try:
+                obs_dt = datetime.strptime(obs_str, "%Y-%m-%d").date()
+                val = float(val_str)
+            except ValueError:
+                continue
+            if obs_dt < start_d or obs_dt > end_d:
+                continue
+            rows.append(
+                {
+                    "indicator_date": obs_dt.isoformat(),
+                    "indicator_code": code,
+                    "indicator_name": meta["name"],
+                    "indicator_category": meta["category"],
+                    "value": round(val, 6),
+                    "unit": meta["unit"],
+                    "frequency": meta["frequency"],
+                    "source": "MOSPI",
+                    "source_url": url,
+                }
+            )
+        return rows
+
+    def _fetch_wb_series(
+        self,
+        code: str,
+        meta: dict[str, str],
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[dict[str, Any]]:
+        client = self._get_session()
+        url = WB_INDICATOR_URL.format(code=meta["wb_id"])
+        params = {
+            "date": f"{start_date.year}:{end_date.year}",
+            "format": "json",
+            "per_page": 100,
+        }
+        resp = client.get(url, params=params)
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, list) or len(payload) < 2 or not isinstance(payload[1], list):
+            return []
+
+        rows: list[dict[str, Any]] = []
+        start_d = start_date.date()
+        end_d = end_date.date()
+
+        for item in payload[1]:
+            yr_str = item.get("date")
+            val = item.get("value")
+            if not yr_str or val is None:
+                continue
+            try:
+                obs_dt = datetime(int(yr_str), 12, 31).date()
+                if obs_dt > end_d:
+                    obs_dt = datetime(int(yr_str), 1, 1).date()
+                if obs_dt < start_d or obs_dt > end_d:
+                    continue
+                fval = float(val)
+            except (ValueError, TypeError):
+                continue
+            rows.append(
+                {
+                    "indicator_date": obs_dt.isoformat(),
+                    "indicator_code": code,
+                    "indicator_name": meta["name"],
+                    "indicator_category": meta["category"],
+                    "value": round(fval, 6),
+                    "unit": meta["unit"],
+                    "frequency": meta["frequency"],
+                    "source": "MOSPI",
+                    "source_url": f"{url}?date={params['date']}&format=json",
+                }
+            )
+        return rows
 
     def scrape(
         self, start_date: datetime, end_date: datetime, indicators: list[str] | None = None
     ) -> Path:
-        """Scrape MOSPI macro indicators for date range.
-
-        Args:
-            start_date: Start date for data
-            end_date: End date for data
-            indicators: List of indicator codes to scrape (None = all)
-
-        Returns:
-            Path to generated JSON file with macro data
-
-        Note:
-            This implementation generates sample/synthetic data for demonstration.
-            In production, this should be replaced with actual MOSPI API calls.
-        """
+        """Scrape real MoSPI/India macro indicators for date range."""
         with scrape_duration.labels(scraper=self.name).time():
             self.logger.info(
                 "Starting MOSPI macro scrape",
@@ -84,175 +217,47 @@ class MOSPIMacroScraper(BaseScraper):
                 indicators=indicators,
             )
 
-            # Default indicators if none specified
-            if indicators is None:
-                indicators = [
-                    "CPI_COMBINED",
-                    "CPI_RURAL",
-                    "CPI_URBAN",
-                    "CPI_FOOD",
-                    "WPI_ALL",
-                    "WPI_FOOD",
-                    "WPI_FUEL",
-                    "WPI_MANUFACTURED",
-                    "IIP_GENERAL",
-                ]
+            all_codes = list(MOSPI_FRED_SERIES.keys()) + list(MOSPI_WB_SERIES.keys())
+            target_codes = indicators or all_codes
 
-            # Generate output filename
+            records: list[dict[str, Any]] = []
+            for code in target_codes:
+                try:
+                    if code in MOSPI_FRED_SERIES:
+                        records.extend(
+                            self._fetch_fred_series(code, MOSPI_FRED_SERIES[code], start_date, end_date)
+                        )
+                    elif code in MOSPI_WB_SERIES:
+                        records.extend(
+                            self._fetch_wb_series(code, MOSPI_WB_SERIES[code], start_date, end_date)
+                        )
+                except Exception as e:
+                    self.logger.warning("mospi_indicator_fetch_failed", code=code, error=str(e))
+
             output_path = (
                 config.storage.data_dir
                 / f"MOSPI_Macro_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.json"
             )
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Generate sample data (in production, replace with actual MOSPI API calls)
-            macro_data = self._generate_sample_data(start_date, end_date, indicators)
+            macro_data = {
+                "source": "MOSPI",
+                "scrape_timestamp": datetime.now().isoformat(),
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "indicators": records,
+            }
 
-            # Save to JSON
-            with open(output_path, "w") as f:
+            with open(output_path, "w", encoding="utf-8") as f:
                 json.dump(macro_data, f, indent=2)
 
             files_downloaded.labels(scraper=self.name).inc()
-            self.logger.info("MOSPI macro scrape complete", file_path=str(output_path))
+            self.logger.info(
+                "MOSPI macro scrape complete",
+                file_path=str(output_path),
+                records=len(records),
+            )
             return output_path
-
-    def _generate_sample_data(
-        self, start_date: datetime, end_date: datetime, indicators: list[str]
-    ) -> dict[str, Any]:
-        """Generate sample MOSPI macro data for demonstration.
-
-        In production, this should be replaced with actual MOSPI API calls.
-
-        Args:
-            start_date: Start date
-            end_date: End date
-            indicators: List of indicator codes
-
-        Returns:
-            Dictionary with macro indicator data
-        """
-        data: dict[str, Any] = {
-            "source": "MOSPI",
-            "scrape_timestamp": datetime.now().isoformat(),
-            "start_date": start_date.isoformat(),
-            "end_date": end_date.isoformat(),
-            "indicators": [],
-        }
-
-        # Define indicator metadata
-        indicator_metadata = {
-            "CPI_COMBINED": {
-                "name": "Consumer Price Index - Combined",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 185.0,
-                "variation": 2.0,
-            },
-            "CPI_RURAL": {
-                "name": "Consumer Price Index - Rural",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 183.0,
-                "variation": 2.0,
-            },
-            "CPI_URBAN": {
-                "name": "Consumer Price Index - Urban",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 188.0,
-                "variation": 2.0,
-            },
-            "CPI_FOOD": {
-                "name": "Consumer Price Index - Food and Beverages",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 190.0,
-                "variation": 3.0,
-            },
-            "WPI_ALL": {
-                "name": "Wholesale Price Index - All Commodities",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 178.0,
-                "variation": 2.5,
-            },
-            "WPI_FOOD": {
-                "name": "Wholesale Price Index - Food Articles",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 195.0,
-                "variation": 4.0,
-            },
-            "WPI_FUEL": {
-                "name": "Wholesale Price Index - Fuel and Power",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 165.0,
-                "variation": 3.5,
-            },
-            "WPI_MANUFACTURED": {
-                "name": "Wholesale Price Index - Manufactured Products",
-                "category": "INFLATION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 172.0,
-                "variation": 1.5,
-            },
-            "IIP_GENERAL": {
-                "name": "Index of Industrial Production - General",
-                "category": "PRODUCTION",
-                "unit": "Index Points",
-                "frequency": "MONTHLY",
-                "base_value": 145.0,
-                "variation": 3.0,
-            },
-        }
-
-        # Generate monthly data points
-        current_date = start_date
-        while current_date <= end_date:
-            for indicator_code in indicators:
-                if indicator_code not in indicator_metadata:
-                    continue
-
-                meta = indicator_metadata[indicator_code]
-
-                # Simple trend and seasonality for demo data
-                months_elapsed = (current_date.year - start_date.year) * 12 + (
-                    current_date.month - start_date.month
-                )
-                trend = months_elapsed * 0.4  # Gradual increase over time
-                seasonal = (current_date.month % 12) * 0.1  # Monthly seasonality
-                value = float(meta["base_value"]) + trend + seasonal  # type: ignore[arg-type]
-
-                data["indicators"].append(
-                    {
-                        "indicator_date": current_date.strftime("%Y-%m-%d"),
-                        "indicator_code": indicator_code,
-                        "indicator_name": meta["name"],
-                        "indicator_category": meta["category"],
-                        "value": round(value, 2),
-                        "unit": meta["unit"],
-                        "frequency": meta["frequency"],
-                        "source": "MOSPI",
-                        "source_url": "https://mospi.gov.in/",
-                    }
-                )
-
-            # Move to first day of next month
-            if current_date.month == 12:
-                current_date = datetime(current_date.year + 1, 1, 1)
-            else:
-                current_date = datetime(current_date.year, current_date.month + 1, 1)
-
-        return data
 
     def close(self) -> None:
         """Close HTTP session."""

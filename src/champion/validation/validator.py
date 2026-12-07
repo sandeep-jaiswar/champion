@@ -754,6 +754,12 @@ class ParquetValidator:
             key_cols.append("trade_date")
         elif "TradDt" in df.columns:
             key_cols.append("TradDt")
+        elif "ex_date" in df.columns:
+            key_cols.append("ex_date")
+            if "ca_id" in df.columns:
+                key_cols.append("ca_id")
+            elif "purpose" in df.columns:
+                key_cols.append("purpose")
 
         if not key_cols:
             return errors
