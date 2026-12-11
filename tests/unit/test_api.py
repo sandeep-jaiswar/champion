@@ -28,7 +28,7 @@ def mock_user_repo():
     # Mock demo user for auth tests - returns a dict as per repository contract
     demo_user = {
         "username": "demo",
-        "hashed_password": "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lm",  # "demo123" hashed
+        "hashed_password": "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lm",  # bcrypt hash of a test-only password
         "email": "demo@example.com",
         "disabled": False,
     }

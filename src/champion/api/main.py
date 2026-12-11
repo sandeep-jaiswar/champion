@@ -70,7 +70,7 @@ def create_app() -> FastAPI:
 
         Demo credentials:
         - Username: `demo`
-        - Password: `demo123`
+        - Password: the `DEMO_PASSWORD` you set (or the one printed on first run)
 
         ## Rate Limiting
 

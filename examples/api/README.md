@@ -45,7 +45,7 @@ You can also test the API using cURL:
 # Get JWT token
 curl -X POST "http://localhost:8000/api/v1/auth/token" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=demo&password=demo123"
+  -d "username=demo&password=<your DEMO_PASSWORD>"
 
 # Save the token
 export TOKEN="your-token-here"

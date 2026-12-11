@@ -601,14 +601,14 @@ GET /api/v1/indices/{index}/changes
 ```bash
 # Get JWT token
 curl -X POST http://localhost:8000/api/v1/auth/token \
-  -d "username=demo&password=demo123"
+  -d "username=demo&password=<your DEMO_PASSWORD>"
 
 # Use token in requests
 curl -H "Authorization: Bearer <token>" \
   http://localhost:8000/api/v1/ohlc?symbol=INFY
 ```
 
-**Demo Credentials:** username=`demo`, password=`demo123`
+**Demo Credentials:** username=`demo`, password=the `DEMO_PASSWORD` you set (or the one printed on first run)
 
 ### Features
 

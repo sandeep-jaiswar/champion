@@ -207,7 +207,7 @@ def test_parse_and_validate_bhavcopy():
 ### JWT Secret Key
 
 ```env
-CHAMPION_JWT_SECRET_KEY=dev-secret-key-change-in-production
+CHAMPION_JWT_SECRET_KEY=<generate with: openssl rand -base64 32>
 ```
 
 ✅ **Acceptable for local dev** - Clear warning in code  
@@ -218,7 +218,7 @@ Demo credentials still hardcoded:
 
 ```
 Username: demo
-Password: demo123
+Password: the DEMO_PASSWORD you set (or the one printed on first run)
 ```
 
 ✅ **Acceptable for local dev** - For testing  
@@ -325,7 +325,7 @@ For **local development** with your current setup:
    ```bash
    # Get token
    curl -X POST http://localhost:8000/api/v1/auth/token \
-     -d "username=demo&password=demo123"
+     -d "username=demo&password=<your DEMO_PASSWORD>"
    
    # Rate limiting test - run 6 login attempts
    # First 5 should succeed, 6th should get 429

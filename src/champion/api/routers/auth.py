@@ -88,7 +88,7 @@ async def login(
         POST /api/v1/auth/token
         Content-Type: application/x-www-form-urlencoded
 
-        username=demo&password=demo123
+        username=demo&password=<your DEMO_PASSWORD>
     """
     # Get user from repository
     user_data = user_repo.get_by_username(form_data.username)

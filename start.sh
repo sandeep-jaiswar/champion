@@ -106,7 +106,6 @@ PREFECT_API_URL=http://127.0.0.1:4200/api
 # API Server
 CHAMPION_HOST=127.0.0.1
 CHAMPION_PORT=8000
-CHAMPION_JWT_SECRET_KEY=dev-secret-key-change-in-production
 CHAMPION_JWT_EXPIRATION_MINUTES=60
 
 # Local ClickHouse (WSL2)
@@ -120,6 +119,10 @@ CHAMPION_CLICKHOUSE_DATABASE=champion
 CHAMPION_REDIS_HOST=localhost
 CHAMPION_REDIS_PORT=6379
 ENVEOF
+    # Generate a fresh JWT signing key per machine instead of committing one
+    local jwt_key
+    jwt_key="$("$PYTHON_EXE" -c 'import secrets; print(secrets.token_urlsafe(48))' | tr -d '\r')"
+    echo "CHAMPION_JWT_SECRET_KEY=${jwt_key}" >> "$SCRIPT_DIR/.env"
   fi
 }
 
@@ -182,7 +185,10 @@ init_clickhouse() {
     done
     clickhouse-client --multiquery < '$ROOT_WSL/warehouse/clickhouse/init/02_create_tables.sql'
   "
-  DEMO_PASSWORD="${DEMO_PASSWORD:-demo123}" \
+  # DEMO_PASSWORD comes from your environment; if unset, init_demo_user.py
+  # generates a random one and prints it once (ENV=dev).
+  ENV=dev \
+  DEMO_PASSWORD="${DEMO_PASSWORD:-}" \
   CHAMPION_CLICKHOUSE_HOST=127.0.0.1 \
   CHAMPION_CLICKHOUSE_PORT=8123 \
   CHAMPION_CLICKHOUSE_DATABASE=champion \

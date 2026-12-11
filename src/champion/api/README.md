@@ -53,7 +53,7 @@ Most endpoints require authentication. Get a JWT token:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/auth/token" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=demo&password=demo123"
+  -d "username=demo&password=<your DEMO_PASSWORD>"
 ```
 
 Use the token in subsequent requests:
@@ -66,7 +66,7 @@ curl -H "Authorization: Bearer YOUR_TOKEN_HERE" \
 Demo credentials:
 
 - Username: `demo`
-- Password: `demo123`
+- Password: the `DEMO_PASSWORD` you set (or the one printed on first run)
 
 ## API Endpoints
 

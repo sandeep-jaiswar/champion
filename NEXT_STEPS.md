@@ -256,7 +256,7 @@ pip install httpie
 for i in {1..6}; do
     echo "Attempt $i:"
     http -f POST http://localhost:8000/api/v1/auth/token \
-        username=demo password=demo123
+        username=demo password=<your DEMO_PASSWORD>
     sleep 0.5
 done
 ```

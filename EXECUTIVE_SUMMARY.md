@@ -131,7 +131,7 @@ poetry run pytest tests/integration/test_e2e_pipeline.py -v
 # 3. Test rate limiting on login
 for i in {1..6}; do
   http -f POST http://localhost:8000/api/v1/auth/token \
-    username=demo password=demo123
+    username=demo password=<your DEMO_PASSWORD>
   sleep 0.5
 done
 # First 5 succeed, 6th gets 429 Too Many Requests ✅
