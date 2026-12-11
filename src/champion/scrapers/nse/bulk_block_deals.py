@@ -155,74 +155,129 @@ class BulkBlockDealsScraper(BaseScraper):
 
             return results
 
-    def _scrape_bulk_deals(
+    def scrape_range(
         self,
-        target_date: date,
+        start_date: date,
+        end_date: date,
+        deal_type: str = "both",
+        output_dir: Path | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Path]:
+        """Scrape bulk and/or block deals across an inclusive date range.
+
+        Args:
+            start_date: Start date (inclusive)
+            end_date: End date (inclusive)
+            deal_type: 'bulk', 'block', or 'both'
+            output_dir: Directory to save CSV files
+            dry_run: If True, do not persist files
+
+        Returns:
+            Dictionary mapping deal type to saved CSV file path (only non-empty files written)
+        """
+        if start_date > end_date:
+            raise ValueError("start_date must be before or equal to end_date")
+
+        with scrape_duration.labels(scraper=self.name).time():
+            if output_dir is None:
+                output_dir = config.storage.data_dir / "deals"
+            output_dir.mkdir(parents=True, exist_ok=True)
+
+            results: dict[str, Path] = {}
+            targets: list[tuple[str, str, str]] = []
+            if deal_type in ("bulk", "both"):
+                targets.append(("bulk", "bulk_deals", "bulk_deals"))
+            if deal_type in ("block", "both"):
+                targets.append(("block", "block_deals", "block_deals"))
+
+            for key, option_type, prefix in targets:
+                try:
+                    path = self._scrape_deals_window(
+                        start_date=start_date,
+                        end_date=end_date,
+                        option_type=option_type,
+                        file_prefix=prefix,
+                        output_dir=output_dir,
+                        dry_run=dry_run,
+                    )
+                    results[key] = path
+                    files_downloaded.labels(scraper=f"{self.name}_{key}").inc()
+                except Exception as e:
+                    self.logger.error(f"Failed to scrape {key} deals", error=str(e))
+                    if deal_type == key:
+                        raise RuntimeError(f"Failed to scrape {key} deals: {e}") from e
+
+            return results
+
+    def _scrape_deals_window(
+        self,
+        start_date: date,
+        end_date: date,
+        option_type: str,
+        file_prefix: str,
         output_dir: Path,
         dry_run: bool = False,
     ) -> Path:
-        """Scrape bulk deals for a specific date.
+        """Scrape bulk or block deals CSV for a date window."""
+        from_str = start_date.strftime("%d-%m-%Y")
+        to_str = end_date.strftime("%d-%m-%Y")
+        suffix = (
+            start_date.strftime("%Y%m%d")
+            if start_date == end_date
+            else f"{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}"
+        )
+        output_file = output_dir / f"{file_prefix}_{suffix}.csv"
+        url = (
+            f"{self.BULK_DEALS_API}?optionType={option_type}"
+            f"&from={from_str}&to={to_str}&csv=true"
+        )
 
-        Args:
-            target_date: Date to scrape
-            output_dir: Directory to save CSV file
-            dry_run: If True, don't save file
-
-        Returns:
-            Path to saved CSV file
-
-        Raises:
-            RuntimeError: If scraping fails
-        """
-        # Format date as DD-MM-YYYY for NSE API
-        date_str = target_date.strftime("%d-%m-%Y")
-        output_file = output_dir / f"bulk_deals_{target_date.strftime('%Y%m%d')}.csv"
-
-        self.logger.info("Scraping bulk deals", date=date_str)
+        self.logger.info("Scraping deals window", option_type=option_type, from_date=from_str, to_date=to_str)
 
         try:
             session = self._get_session()
-
-            # New API endpoint that returns CSV (brotli compressed)
-            url = f"{self.BULK_DEALS_API}?optionType=bulk_deals&from={date_str}&to={date_str}&csv=true"
-
             response = session.get(url)
             response.raise_for_status()
-
-            # httpx automatically decompresses brotli content
             csv_text = response.text
 
-            # Check if response is empty
             if not csv_text or len(csv_text.strip()) == 0:
-                self.logger.warning("Empty response from bulk deals API", date=date_str)
+                self.logger.info("Empty response from deals API", option_type=option_type, from_date=from_str, to_date=to_str)
                 df = pl.DataFrame()
             else:
-                # Parse CSV with Polars; allow mixed types and comma-separated numbers without failing
                 df = pl.read_csv(
                     StringIO(csv_text),
                     infer_schema_length=0,
                     ignore_errors=True,
                     try_parse_dates=False,
                 )
-                # Clean column names: remove spaces
-                df = df.rename(mapping=lambda col: col.replace(" ", ""))
+                df = df.rename(mapping=lambda col: col.lstrip("\ufeff").replace(" ", ""))
 
-            # Save to file if not dry run
             if not dry_run and len(df) > 0:
                 df.write_csv(output_file)
-                self.logger.info(
-                    "Bulk deals saved",
-                    file=str(output_file),
-                    deals=len(df),
-                )
+                self.logger.info("Deals saved", option_type=option_type, file=str(output_file), deals=len(df))
             elif len(df) == 0:
-                self.logger.info("No bulk deals found", date=date_str)
+                self.logger.info("No deals found", option_type=option_type, from_date=from_str, to_date=to_str)
 
             return output_file
-
         except Exception as e:
-            self.logger.error("Failed to scrape bulk deals", error=str(e), url=url)
-            raise RuntimeError(f"Failed to scrape bulk deals: {e}") from e
+            self.logger.error("Failed to scrape deals window", option_type=option_type, error=str(e), url=url)
+            raise RuntimeError(f"Failed to scrape {option_type}: {e}") from e
+
+    def _scrape_bulk_deals(
+        self,
+        target_date: date,
+        output_dir: Path,
+        dry_run: bool = False,
+    ) -> Path:
+        """Scrape bulk deals for a specific date."""
+        return self._scrape_deals_window(
+            start_date=target_date,
+            end_date=target_date,
+            option_type="bulk_deals",
+            file_prefix="bulk_deals",
+            output_dir=output_dir,
+            dry_run=dry_run,
+        )
 
     def _scrape_block_deals(
         self,
@@ -230,65 +285,12 @@ class BulkBlockDealsScraper(BaseScraper):
         output_dir: Path,
         dry_run: bool = False,
     ) -> Path:
-        """Scrape block deals for a specific date.
-
-        Args:
-            target_date: Date to scrape
-            output_dir: Directory to save CSV file
-            dry_run: If True, don't save file
-
-        Returns:
-            Path to saved CSV file
-
-        Raises:
-            RuntimeError: If scraping fails
-        """
-        # Format date as DD-MM-YYYY for NSE API
-        date_str = target_date.strftime("%d-%m-%Y")
-        output_file = output_dir / f"block_deals_{target_date.strftime('%Y%m%d')}.csv"
-
-        self.logger.info("Scraping block deals", date=date_str)
-
-        try:
-            session = self._get_session()
-
-            # New API endpoint that returns CSV (brotli compressed)
-            url = f"{self.BLOCK_DEALS_API}?optionType=block_deals&from={date_str}&to={date_str}&csv=true"
-
-            response = session.get(url)
-            response.raise_for_status()
-
-            # httpx automatically decompresses brotli content
-            csv_text = response.text
-
-            # Check if response is empty
-            if not csv_text or len(csv_text.strip()) == 0:
-                self.logger.warning("Empty response from block deals API", date=date_str)
-                df = pl.DataFrame()
-            else:
-                # Parse CSV with Polars; allow mixed types and comma-separated numbers without failing
-                df = pl.read_csv(
-                    StringIO(csv_text),
-                    infer_schema_length=0,
-                    ignore_errors=True,
-                    try_parse_dates=False,
-                )
-                # Clean column names: remove spaces
-                df = df.rename(mapping=lambda col: col.replace(" ", ""))
-
-            # Save to file if not dry run
-            if not dry_run and len(df) > 0:
-                df.write_csv(output_file)
-                self.logger.info(
-                    "Block deals saved",
-                    file=str(output_file),
-                    deals=len(df),
-                )
-            elif len(df) == 0:
-                self.logger.info("No block deals found", date=date_str)
-
-            return output_file
-
-        except Exception as e:
-            self.logger.error("Failed to scrape block deals", error=str(e), url=url)
-            raise RuntimeError(f"Failed to scrape block deals: {e}") from e
+        """Scrape block deals for a specific date."""
+        return self._scrape_deals_window(
+            start_date=target_date,
+            end_date=target_date,
+            option_type="block_deals",
+            file_prefix="block_deals",
+            output_dir=output_dir,
+            dry_run=dry_run,
+        )

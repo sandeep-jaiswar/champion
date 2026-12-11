@@ -8,16 +8,20 @@ __pycache__/
 dist/
 build/
 .coverage
+.coverage.*
 htmlcov/
 .pytest_cache/
+.pytest_data/
 .mypy_cache/
 .ruff_cache/
 
-# Virtual environments
+# Virtual environments & env files
 venv/
 env/
 ENV/
 .venv/
+.env
+.env.*
 
 # Poetry
 poetry.lock
@@ -29,9 +33,16 @@ quarantine/*.parquet
 # IDE
 .vscode/
 .idea/
+.vs/
 *.swp
 *.swo
 *~
+
+# Logs & temporary files
+*.log
+logs/
+*.tmp
+*.backup
 
 # OS
 .DS_Store

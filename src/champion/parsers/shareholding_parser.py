@@ -4,7 +4,7 @@ Parses HTML/data from BSE shareholding disclosures into structured format.
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +108,7 @@ class ShareholdingPatternParser(Parser):
 
         # Consolidate records
         if records:
-            return [self._consolidate_records(records)]
+            return [self._consolidate_records(records, symbol=symbol, scrip_code=scrip_code)]
         return []
 
     def _map_category_to_record(
@@ -145,26 +145,33 @@ class ShareholdingPatternParser(Parser):
 
         return None
 
-    def _consolidate_records(self, records: list[dict[str, Any]]) -> dict[str, Any]:
+    def _consolidate_records(
+        self,
+        records: list[dict[str, Any]],
+        symbol: str = "",
+        scrip_code: str | None = None,
+    ) -> dict[str, Any]:
         """Consolidate multiple category records into single shareholding record.
 
         Args:
             records: List of category records
+            symbol: Trading symbol
+            scrip_code: BSE scrip code
 
         Returns:
             Consolidated shareholding record
         """
-        now = datetime.utcnow()
+        now = datetime.now(UTC)
         consolidated = {
             "event_id": str(uuid.uuid4()),
             "event_time": now,
             "ingest_time": now,
             "source": "BSE",
             "schema_version": "1.0.0",
-            "entity_id": "",
-            "symbol": "",
+            "entity_id": f"{symbol}:BSE" if symbol else (scrip_code or ""),
+            "symbol": symbol,
             "company_name": None,
-            "scrip_code": None,
+            "scrip_code": scrip_code,
             "isin": None,
             "quarter_end_date": date.today(),
             "filing_date": None,

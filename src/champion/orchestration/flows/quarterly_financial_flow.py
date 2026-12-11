@@ -1,43 +1,243 @@
+"""Fetch NSE quarterly financial results master data and XBRL/results-data documents.
+
+Supports both NSE endpoints seamlessly:
+- Historical & standard results (2015 -> Q3 FY25):
+  ``https://www.nseindia.com/api/corporates-financial-results`` (JSON + ``results-data`` API)
+- SEBI Integrated Filing financials (Q4 FY25 -> today):
+  ``https://www.nseindia.com/api/integrated-filing-results`` (JSON + XBRL XML)
+"""
+
 from __future__ import annotations
 
 import os
 import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote_plus
 
 import httpx
 import pandas as pd
+import polars as pl
 
+try:
+    import mlflow
+except Exception:  # pragma: no cover
+
+    class _MLFlowShim:
+        def set_tracking_uri(self, *args, **kwargs):
+            return None
+
+        def set_experiment(self, *args, **kwargs):
+            return None
+
+        def log_param(self, *args, **kwargs):
+            return None
+
+        def log_metric(self, *args, **kwargs):
+            return None
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def start_run(self, *args, **kwargs):
+            yield None
+
+    mlflow = _MLFlowShim()
+
+try:
+    from prefect import flow, task
+except Exception:  # pragma: no cover
+
+    def task(*_args, **_kwargs):
+        def _decorator(func):
+            return func
+
+        return _decorator
+
+    def flow(*_args, **_kwargs):
+        def _decorator(func):
+            return func
+
+        return _decorator
+
+from champion.config import config
 from champion.utils.logger import get_logger
 
 logger = get_logger(__name__)
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "file:./mlruns")
+mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_INTEGRATED_CUTOFF = date(2025, 2, 1)
 
 
-"""Fetch NSE quarterly results master CSV and download referenced XBRL/XML files.
+def _parse_ddmmyyyy(val: str) -> date:
+    for fmt in ("%d-%m-%Y", "%Y-%m-%d", "%d-%b-%Y"):
+        try:
+            return datetime.strptime(val.strip(), fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid date string: {val}")
 
-Usage:
-    scraper = QuarterlyResultsScraper()
-    master = scraper.get_master('16-10-2025', '16-01-2026')
-    saved = scraper.download_documents(master, out_dir)
 
-Notes:
-- By default the master CSV is written to `data/tmp` during normal runs.
-- When running in CI (environment variable `CI` is set) the master CSV will be
-  written to the repository `data/` folder so CI artifacts can pick it up.
-"""
+def _clean_xbrl_url(val: Any) -> str | None:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    s = str(val).strip()
+    if not s or s == "-" or s.endswith("/-") or s.endswith("/null") or not s.startswith("http"):
+        return None
+    return s
 
 
 class QuarterlyResultsScraper:
-    MASTER_URL = (
-        "https://www.nseindia.com/api/corporates-financial-results"
-        "?index=equities&from_date={from_date}&to_date={to_date}&period={period}&csv=true"
-    )
+    """Scraper for NSE quarterly financial filings (2015 to present)."""
+
+    LEGACY_JSON_URL = "https://www.nseindia.com/api/corporates-financial-results"
+    LEGACY_RESULTS_DATA_URL = "https://www.nseindia.com/api/corporates-financial-results-data"
+    INTEGRATED_JSON_URL = "https://www.nseindia.com/api/integrated-filing-results"
 
     def __init__(self, user_agent: str | None = None) -> None:
-        self.user_agent = (
-            user_agent
-            or "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0 Safari/537.36"
-        )
+        self.user_agent = user_agent or DEFAULT_USER_AGENT
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "User-Agent": self.user_agent,
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://www.nseindia.com/companies-listing/corporate-filings-financial-results",
+        }
+
+    def _new_client(self, timeout: float = 30.0) -> httpx.Client:
+        return httpx.Client(timeout=timeout, headers=self._headers(), follow_redirects=True, http2=True)
+
+    @staticmethod
+    def _get_with_retries(
+        client: httpx.Client,
+        url: str,
+        params: dict[str, Any] | None = None,
+        retries: int = 3,
+        backoff: float = 1.0,
+    ) -> httpx.Response:
+        attempt = 0
+        max_attempts = max(1, retries)
+        while True:
+            try:
+                resp = client.get(url, params=params)
+                if resp.status_code in (429, 502, 503, 504):
+                    resp.raise_for_status()
+                resp.raise_for_status()
+                return resp
+            except Exception as e:
+                attempt += 1
+                if attempt >= max_attempts:
+                    raise
+                logger.warning("request_failed_retry", url=url, attempt=attempt, error=str(e))
+                time.sleep(backoff * attempt)
+
+    def _fetch_legacy_json(
+        self,
+        client: httpx.Client,
+        from_dt: date | None,
+        to_dt: date | None,
+        period: str,
+        symbol: str | None,
+        issuer: str | None,
+        retries: int,
+        backoff: float,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        if symbol:
+            params: dict[str, Any] = {"index": "equities", "symbol": symbol, "period": period}
+            if issuer:
+                params["issuer"] = issuer
+            r = self._get_with_retries(client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff)
+            data = r.json()
+            if isinstance(data, list):
+                for item in data:
+                    item["_api_source"] = "legacy"
+                rows.extend(data)
+            return rows
+
+        assert from_dt is not None and to_dt is not None
+        # Chunk at <=180 days per request so multi-year ranges remain fast and untruncated
+        cur = from_dt
+        while cur <= to_dt:
+            chunk_end = min(cur + timedelta(days=180), to_dt)
+            params = {
+                "index": "equities",
+                "from_date": cur.strftime("%d-%m-%Y"),
+                "to_date": chunk_end.strftime("%d-%m-%Y"),
+                "period": period,
+            }
+            r = self._get_with_retries(client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff)
+            data = r.json()
+            if isinstance(data, list):
+                for item in data:
+                    item["_api_source"] = "legacy"
+                rows.extend(data)
+            cur = chunk_end + timedelta(days=1)
+        return rows
+
+    def _fetch_integrated_json(
+        self,
+        client: httpx.Client,
+        from_dt: date | None,
+        to_dt: date | None,
+        symbol: str | None,
+        retries: int,
+        backoff: float,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        base_params: dict[str, Any] = {"index": "equities"}
+        if symbol:
+            base_params["symbol"] = symbol
+        elif from_dt and to_dt:
+            base_params["from_date"] = from_dt.strftime("%d-%m-%Y")
+            base_params["to_date"] = to_dt.strftime("%d-%m-%Y")
+
+        def _fetch_window(win_params: dict[str, Any]) -> list[dict[str, Any]]:
+            collected: list[dict[str, Any]] = []
+            page = 0
+            page_size = 2000
+            while True:
+                p = {**win_params, "page": page, "size": page_size}
+                r = self._get_with_retries(
+                    client, self.INTEGRATED_JSON_URL, params=p, retries=retries, backoff=backoff
+                )
+                payload = r.json()
+                batch = payload.get("data", []) if isinstance(payload, dict) else []
+                total_count = int(payload.get("totalCount", len(batch))) if isinstance(payload, dict) else len(batch)
+                for item in batch:
+                    # Exclude governance-only filings; keep Financials disclosures
+                    ftype = str(item.get("type") or "")
+                    if "Governance" in ftype:
+                        continue
+                    item["_api_source"] = "integrated"
+                    collected.append(item)
+                if not batch or (page + 1) * page_size >= total_count:
+                    break
+                page += 1
+            return collected
+
+        if symbol or from_dt is None or to_dt is None:
+            rows.extend(_fetch_window(base_params))
+        else:
+            cur = max(from_dt, _INTEGRATED_CUTOFF)
+            while cur <= to_dt:
+                chunk_end = min(cur + timedelta(days=180), to_dt)
+                win_p = {
+                    "index": "equities",
+                    "from_date": cur.strftime("%d-%m-%Y"),
+                    "to_date": chunk_end.strftime("%d-%m-%Y"),
+                }
+                rows.extend(_fetch_window(win_p))
+                cur = chunk_end + timedelta(days=1)
+        return rows
 
     def get_master(
         self,
@@ -48,468 +248,263 @@ class QuarterlyResultsScraper:
         symbol: str | None = None,
         issuer: str | None = None,
         filter_audited: bool = False,
-        retries: int = 0,
+        retries: int = 3,
         backoff: float = 1.0,
     ) -> pd.DataFrame:
-        """Return a pandas DataFrame parsed from the NSE CSV master.
+        """Fetch quarterly results master metadata across NSE legacy and integrated APIs.
 
-        Dates must be in DD-MM-YYYY format as required by NSE CSV endpoint.
-
-        If `out_dir` is not provided the method writes the CSV to:
-        - `data/` when running in CI (os.environ['CI'] set to truthy value),
-        - otherwise `data/tmp/` for local runs.
-
-        When `symbol` is provided the endpoint returns JSON and the method will
-        attempt to parse JSON into a DataFrame. If `filter_audited` is True the
-        DataFrame will be filtered to rows where the audited column equals
-        'Audited' (case-insensitive) when such a column exists.
+        Dates must be in ``DD-MM-YYYY`` (or ISO ``YYYY-MM-DD``) format.
         """
-        headers = {"User-Agent": self.user_agent}
+        from_dt = _parse_ddmmyyyy(from_date) if from_date else None
+        to_dt = _parse_ddmmyyyy(to_date) if to_date else None
 
-        # If a symbol is specified, call the symbol-specific endpoint (likely JSON)
-        params = None
-        is_csv = True
-        if symbol:
-            params = {"index": "equities", "symbol": symbol, "period": period}
-            if issuer:
-                params["issuer"] = issuer
-            url = "https://www.nseindia.com/api/corporates-financial-results"
-            is_csv = False
-        else:
-            url = self.MASTER_URL.format(from_date=from_date, to_date=to_date, period=period)
-            is_csv = True
+        all_rows: list[dict[str, Any]] = []
+        with self._new_client(timeout=45.0) as client:
+            if symbol or (from_dt is not None and from_dt <= date(2025, 4, 30)):
+                all_rows.extend(
+                    self._fetch_legacy_json(
+                        client, from_dt, to_dt, period, symbol, issuer, retries, backoff
+                    )
+                )
+            if symbol or (to_dt is not None and to_dt >= _INTEGRATED_CUTOFF):
+                all_rows.extend(
+                    self._fetch_integrated_json(
+                        client, from_dt, to_dt, symbol, retries, backoff
+                    )
+                )
 
-        logger.info("fetching_master", url=url, params=params)
+        df = pd.DataFrame(all_rows)
 
-        def _get_with_retries(client: httpx.Client, url: str, params=None):
-            attempt = 0
-            while True:
-                try:
-                    resp = client.get(url, params=params)
-                    resp.raise_for_status()
-                    return resp
-                except Exception as e:
-                    attempt += 1
-                    if attempt >= retries:
-                        raise
-                    logger.warning("request_failed_retry", url=url, attempt=attempt, error=str(e))
-                    time.sleep(backoff * attempt)
-
-        with httpx.Client(timeout=30.0, headers=headers) as client:
-            r = _get_with_retries(client, url, params=params)
-            text = r.content
-
-        # choose output directory: prefer explicit out_dir, then CI -> data/, else data/tmp
         if out_dir:
             out_path = Path(out_dir)
+        elif os.environ.get("CI"):
+            out_path = Path("data")
         else:
-            if os.environ.get("CI"):
-                out_path = Path("data")
-            else:
-                out_path = Path("data/tmp")
+            out_path = Path("data/tmp")
         out_path.mkdir(parents=True, exist_ok=True)
         csv_path = out_path / f"master_{to_date.replace('-', '')}.csv"
+        df.to_csv(csv_path, index=False, encoding="utf-8")
 
-        # Parse response depending on content type
-        content_type = r.headers.get("content-type", "")
-        df: pd.DataFrame
-        if (
-            not is_csv
-            or "application/json" in content_type
-            or content_type.startswith("application/")
-        ):
-            # Try parsing JSON response
-            try:
-                j = r.json()
-                if isinstance(j, dict):
-                    # try common keys
-                    for k in ("data", "results", "rows", "result"):
-                        if k in j and isinstance(j[k], list):
-                            j = j[k]
-                            break
-                    else:
-                        # convert dict to single-row DataFrame
-                        df = pd.DataFrame([j])
-                if isinstance(j, list):
-                    df = pd.DataFrame(j)
-            except Exception:
-                # fallback: try reading as CSV
-                csv_path.write_bytes(text)
-                try:
-                    df = pd.read_csv(csv_path, encoding="utf-8-sig")
-                except Exception:
-                    df = pd.read_csv(csv_path, encoding="latin1")
-        else:
-            csv_path.write_bytes(text)
-            try:
-                df = pd.read_csv(csv_path, encoding="utf-8-sig")
-            except Exception:
-                df = pd.read_csv(csv_path, encoding="latin1")
-
-        # If symbol-based query, also write a symbol-specific CSV filename for CI
-        if symbol:
-            sym_name = quote_plus(symbol)
-            sym_path = out_path / f"master_{sym_name}_{to_date.replace('-', '')}.csv"
+        if symbol and len(df) > 0:
+            sym_path = out_path / f"master_{quote_plus(symbol)}_{to_date.replace('-', '')}.csv"
             df.to_csv(sym_path, index=False, encoding="utf-8")
 
         logger.info("master_parsed", rows=int(len(df)), path=str(csv_path))
 
-        # Optionally filter audited rows
-        if filter_audited:
-            aud_col = None
-            for c in df.columns:
-                if str(c).strip().lower() == "audited" or "audited" in str(c).strip().lower():
-                    aud_col = c
-                    break
-            if aud_col is not None:
-                before = len(df)
-                df = df[df[aud_col].astype(str).str.strip().str.lower() == "audited"].copy()
-                logger.info("filtered_audited", before=before, after=len(df), column=aud_col)
-            else:
-                logger.info("no_audited_column_found")
+        if filter_audited and len(df) > 0 and "audited" in df.columns:
+            before = len(df)
+            df = df[df["audited"].astype(str).str.strip().str.lower() == "audited"].copy()
+            logger.info("filtered_audited", before=before, after=len(df))
 
         return df
 
     def _candidate_urls_from_row(self, row: pd.Series) -> list[str]:
-        # Be flexible with column names (case-insensitive, compact variants)
         if row is None:
             return []
-        # Build a mapping of lowercase column name -> original column name
         cols = {str(c).strip().lower(): c for c in row.index}
-
-        # Look for XBRL-like columns
-        for key in ("** xbrl", "**xbrl", "xbrl"):
+        for key in ("xbrl_url", "** xbrl", "**xbrl", "xbrl"):
             if key in cols:
-                val = row[cols[key]]
-                if pd.isna(val):
-                    return []
-                val = str(val).strip()
-                if val == "-":
-                    return []
-                return [val]
-
-        # Try more permissive match: any column containing 'xbrl'
+                cleaned = _clean_xbrl_url(row[cols[key]])
+                if cleaned:
+                    return [cleaned]
         for lc, orig in cols.items():
-            if "xbrl" in lc:
-                val = row[orig]
-                if pd.isna(val):
-                    return []
-                val = str(val).strip()
-                if val == "-":
-                    return []
-                return [val]
-
-        # Fallback: look for relating/relatingto variants
-        for key in ("relating to", "relatingto", "relating_to", "relating"):
-            if key in cols:
-                val = row[cols[key]]
-                if pd.isna(val):
-                    return []
-                val = str(val).strip()
-                if val.startswith("http"):
-                    return [val]
-
-        # Try any column containing 'relat'
-        for lc, orig in cols.items():
-            if "relat" in lc:
-                val = row[orig]
-                if pd.isna(val):
-                    return []
-                val = str(val).strip()
-                if val.startswith("http"):
-                    return [val]
-
+            if "xbrl" in lc and "ixbrl" not in lc:
+                cleaned = _clean_xbrl_url(row[orig])
+                if cleaned:
+                    return [cleaned]
         return []
 
-    def download_documents(self, master: pd.DataFrame, out_dir: Path | None = None) -> list[Path]:
-        """Download referenced documents from the master DataFrame into `out_dir`.
-
-        If `out_dir` is not provided defaults to `data/quarterly_documents/`.
-        """
-        if out_dir:
-            out_path = Path(out_dir)
-        else:
-            out_path = Path("data/quarterly_documents")
+    def download_documents_mapped(
+        self,
+        master: pd.DataFrame,
+        out_dir: Path | None = None,
+    ) -> tuple[list[Path], dict[Any, Path]]:
+        """Download XBRL documents preserving a mapping ``master_index -> saved Path``."""
+        out_path = Path(out_dir) if out_dir else Path("data/quarterly_documents")
         out_path.mkdir(parents=True, exist_ok=True)
         saved: list[Path] = []
-        headers = {"User-Agent": self.user_agent}
-        with httpx.Client(timeout=30.0, headers=headers) as client:
+        index_to_path: dict[Any, Path] = {}
+
+        if master is None or len(master) == 0:
+            return saved, index_to_path
+
+        with self._new_client(timeout=30.0) as client:
             for idx, row in master.iterrows():
                 urls = self._candidate_urls_from_row(row)
                 for url in urls:
-                    try:
-                        if not url or url.strip() == "-":
-                            logger.debug("skip_empty_url", index=int(idx), url=url)
-                            continue
-                        # Skip obvious placeholder links
-                        last_seg = str(url).rstrip("/\n \t").rsplit("/", 1)[-1]
-                        if last_seg == "-" or not url.strip():
-                            logger.debug("skip_placeholder_url", index=int(idx), url=url)
-                            continue
+                    sym_val = str(row.get("symbol") or row.get("company_name") or "UNKNOWN").strip()
+                    safe_sym = "".join(c if (c.isalnum() or c in ("-", "_")) else "_" for c in sym_val)[:30]
+                    stmt_tag = "C" if str(row.get("statement_type") or "").upper().startswith("C") else "S"
+                    ped = row.get("period_end_date")
+                    ped_str = ped.strftime("%Y%m%d") if hasattr(ped, "strftime") else str(ped or "")[:10].replace("-", "")
+                    seq_val = str(row.get("seq_number") or idx)
+                    base_name = Path(url).name or "filing.xml"
+                    fn = out_path / f"{safe_sym}_{stmt_tag}_{ped_str}_{seq_val}_{base_name}"
+                    if not fn.suffix:
+                        fn = fn.with_suffix(".xml")
 
-                        try:
-                            attempt = 0
-                            max_attempts = 3
-                            while True:
-                                try:
-                                    r = client.get(url)
-                                    r.raise_for_status()
-                                    break
-                                except Exception as e:
-                                    attempt += 1
-                                    if attempt >= max_attempts:
-                                        # give up on this URL and move on
-                                        logger.warning(
-                                            "download_give_up",
-                                            url=url,
-                                            attempts=attempt,
-                                            error=str(e),
-                                        )
-                                        raise
-                                    logger.warning(
-                                        "download_retry", url=url, attempt=attempt, error=str(e)
-                                    )
-                                    time.sleep(0.5 * attempt)
-                        except Exception as e:
-                            logger.exception(
-                                "download_exception", index=int(idx), url=url, error=str(e)
-                            )
-                            continue
-                        # choose extension
-                        ext = None
-                        ctype = r.headers.get("content-type", "")
-                        if "xml" in ctype or url.lower().endswith(".xml"):
-                            ext = ".xml"
-                        elif "html" in ctype or url.lower().endswith(".html"):
-                            ext = ".html"
-                        else:
-                            ext = Path(url).suffix or ".xml"
-                        # Try to prefix filename with symbol or company name when available
-                        try:
-                            cols = {str(c).strip().lower(): c for c in row.index}
-                            sym_val = None
-                            audited_status = "U"
-                            period_end_date_str = ""
-
-                            # Extract symbol from multiple possible column names
-                            for key in ("symbol", "company symbol", "companysymbol"):
-                                if key in cols:
-                                    sym_val = str(row[cols[key]]).strip()
-                                    break
-                            if not sym_val:
-                                for key in (
-                                    "companyname",
-                                    "name of company",
-                                    "company_name",
-                                    "company name",
-                                ):
-                                    if key in cols:
-                                        sym_val = str(row[cols[key]]).strip()
-                                        break
-                            if not sym_val:
-                                sym_val = "UNKNOWN"
-
-                            # Extract audited status from multiple possible column names
-                            audited_col = None
-                            for key in (
-                                "audited / unaudited",
-                                "audited/unaudited",
-                                "audited_status",
-                                "audited",
-                                "auditedstatus",
-                            ):
-                                if key in cols:
-                                    audited_col = cols[key]
-                                    break
-                            if audited_col is not None:
-                                aud_val = str(row[audited_col]).strip().upper()
-                                audited_status = "A" if aud_val.startswith("A") else "U"
-
-                            # Extract period end date from multiple possible column names
-                            period_col = None
-                            for key in (
-                                "todate",
-                                "to date",
-                                "to_date",
-                                "period_ended",
-                                "period ended",
-                                "period_end_date",
-                                "period end date",
-                            ):
-                                if key in cols:
-                                    period_col = cols[key]
-                                    break
-
-                            if period_col is not None and pd.notna(row[period_col]):
-                                dt_val = row[period_col]
-                                try:
-                                    if isinstance(dt_val, str):
-                                        period_end_date_str = pd.to_datetime(
-                                            dt_val, errors="coerce"
-                                        ).strftime("%d%m%Y")
-                                    else:
-                                        period_end_date_str = pd.to_datetime(
-                                            dt_val, errors="coerce"
-                                        ).strftime("%d%m%Y")
-                                except Exception:
-                                    period_end_date_str = ""
-                        except Exception as e:
-                            logger.warning("filename_extraction_error", error=str(e))
-                            sym_val = "UNKNOWN"
-
-                        # sanitize symbol for filesystem
-                        safe_sym = "".join(
-                            c if (c.isalnum() or c in ("-", "_")) else "_" for c in sym_val
-                        )[:50]
-
-                        # Build filename: symbol_audited_date_originalname
-                        fn = (
-                            out_path
-                            / f"{safe_sym}_{audited_status}_{period_end_date_str}_{Path(url).name}"
-                        )
-                        # ensure extension
-                        if not fn.suffix:
-                            fn = fn.with_suffix(ext)
-                        fn.write_bytes(r.content)
+                    if fn.exists() and fn.stat().st_size > 100:
                         saved.append(fn)
-                        logger.info("download_saved", path=str(fn), url=url)
+                        index_to_path[idx] = fn
+                        break
+
+                    try:
+                        r = self._get_with_retries(client, url, retries=3, backoff=0.5)
                     except Exception as e:
-                        logger.exception(
-                            "download_exception", index=int(idx), url=url, error=str(e)
-                        )
+                        logger.warning("download_give_up", index=str(idx), url=url, error=str(e))
+                        continue
+
+                    fn.write_bytes(r.content)
+                    saved.append(fn)
+                    index_to_path[idx] = fn
+                    break
+        return saved, index_to_path
+
+    def download_documents(self, master: pd.DataFrame, out_dir: Path | None = None) -> list[Path]:
+        """Download referenced XBRL documents from the master DataFrame into ``out_dir``."""
+        saved, _ = self.download_documents_mapped(master=master, out_dir=out_dir)
         return saved
 
-    def normalize_master_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Normalize common date/time fields and canonicalise column names.
+    def fetch_results_data_json(
+        self,
+        client: httpx.Client,
+        row: pd.Series | dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Fetch parsed JSON financial figures for pre-2018 or non-XBRL NSE filings."""
+        params_val = row.get("params")
+        seq_val = row.get("seq_number") or row.get("seqNumber")
+        if not params_val or not seq_val:
+            return None
+        ind_str = str(row.get("accounting_standard") or row.get("indAs") or "")
+        ind_flag = "Y" if "ind" in ind_str.lower() and "non" not in ind_str.lower() else "N"
+        old_new = str(row.get("old_new_flag") or row.get("oldNewFlag") or row.get("api_format") or row.get("format") or "Old")
+        fmt = str(row.get("api_format") or row.get("format") or "Old")
+        query = {
+            "index": "equities",
+            "params": str(params_val),
+            "seq_id": str(seq_val),
+            "industry": "-",
+            "frOldNewFlag": old_new,
+            "ind": ind_flag,
+            "format": fmt,
+        }
+        r = self._get_with_retries(client, self.LEGACY_RESULTS_DATA_URL, params=query, retries=3, backoff=0.5)
+        data = r.json()
+        return data if isinstance(data, dict) else None
 
-        - Coerce period_start, period_end_date, filing_date to pandas datetime.date
-        - Coerce exchdisstime, broadCastDate to ISO datetime strings
-        - Ensure `year` and `quarter` are integers when derivable
-        - Add required columns: symbol, statement_type, ingest_time
-        """
+    def normalize_master_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Normalize legacy JSON, integrated JSON, and CSV master rows into canonical columns."""
         if df is None or len(df) == 0:
             return df
 
         pdf = df.copy()
 
-        # common rename hints - map all CSV columns
-        rename_map = {
-            # Standard variations
-            "companyName": "company_name",
-            "COMPANY NAME": "company_name",
-            "financialYear": "year",
-            "filingDate": "filing_date",
-            "fromDate": "period_start",
-            "toDate": "period_end_date",
-            "PERIOD ENDED": "period_end_date",
-            "period": "period_type",
-            "PERIOD": "period_type",
-            "isin": "cin",
-            # NSE CSV specific columns
-            "CONSOLIDATED / NON-CONSOLIDATED": "statement_type_raw",
-            "AUDITED / UNAUDITED": "audited_status",
-            "CUMULATIVE / NON-CUMULATIVE": "cumulative_status",
-            "IND AS/ NON IND AS": "accounting_standard",
-            "RELATING TO": "period_description",
-            "** XBRL": "xbrl_url",
-            "Exchange Received Time": "exchange_received_time",
-            "Exchange Dissemination Time": "exchange_dissemination_time",
-            "Time Taken": "time_taken",
-        }
-        existing_rename = {k: v for k, v in rename_map.items() if k in pdf.columns}
-        if existing_rename:
-            pdf = pdf.rename(columns=existing_rename)
+        # Coalesce integrated vs legacy column names cleanly before renaming
+        def _coalesce(target: str, candidates: list[str]) -> None:
+            if target not in pdf.columns:
+                pdf[target] = None
+            for col in candidates:
+                if col in pdf.columns and col != target:
+                    pdf[target] = pdf[target].where(
+                        pdf[target].notna() & (pdf[target].astype(str).str.strip() != ""),
+                        pdf[col],
+                    )
 
-        # Normalize statement_type: "Consolidated" → "CONSOLIDATED", "Standalone" → "STANDALONE"
-        if "statement_type_raw" in pdf.columns:
-            pdf["statement_type"] = (
-                pdf["statement_type_raw"]
-                .astype(str)
-                .str.strip()
-                .str.lower()
-                .map(
-                    {
-                        "consolidated": "CONSOLIDATED",
-                        "standalone": "STANDALONE",
-                        "non-consolidated": "STANDALONE",
-                    }
-                )
-                .fillna("STANDALONE")  # Default to STANDALONE if not mapped
+        _coalesce("company_name", ["companyName", "COMPANY NAME", "cmName", "smName"])
+        _coalesce("symbol", ["SYMBOL"])
+        _coalesce("cin", ["isin", "ISIN"])
+        _coalesce("period_end_date", ["toDate", "PERIOD ENDED", "qe_Date"])
+        _coalesce("period_type", ["period", "PERIOD", "type_Sub"])
+        _coalesce("statement_type_raw", ["consolidated", "CONSOLIDATED / NON-CONSOLIDATED", "CONSOLIDATED / STANDALONE"])
+        _coalesce("audited_status", ["audited", "AUDITED / UNAUDITED"])
+        _coalesce("cumulative_status", ["cumulative", "CUMULATIVE / NON-CUMULATIVE"])
+        _coalesce("accounting_standard", ["indAs", "IND AS/ NON IND AS"])
+        _coalesce("period_description", ["relatingTo", "RELATING TO"])
+        _coalesce("xbrl_url", ["xbrl", "** XBRL", "XBRL"])
+        _coalesce("ixbrl_url", ["ixbrl", "DETAILS"])
+        _coalesce("filing_date_raw", ["filingDate", "creation_Date", "revised_Date", "broadCastDate", "broadcast_Date"])
+        _coalesce("exchange_dissemination_raw", ["exchdisstime", "Exchange Dissemination Time", "EXCHANGE DISSEMINATION TIME", "creation_Date"])
+        _coalesce("exchange_received_raw", ["Exchange Received Time", "revised_Date"])
+        _coalesce("time_taken", ["difference", "Time Taken", "TIME TAKEN", "diff"])
+        _coalesce("seq_number", ["seqNumber", "seq_Id"])
+        _coalesce("api_format", ["format"])
+        _coalesce("old_new_flag", ["oldNewFlag"])
+
+        # Normalize XBRL URL (clear placeholder .../xbrl/-)
+        pdf["xbrl_url"] = pdf["xbrl_url"].apply(_clean_xbrl_url)
+
+        # Normalize symbol strictly; only fallback if empty
+        if "symbol" in pdf.columns:
+            pdf["symbol"] = (
+                pdf["symbol"].fillna("").astype(str).str.strip().str.upper()
             )
-            pdf = pdf.drop(columns=["statement_type_raw"])
-
-        # Add ingest_time (current UTC timestamp)
-        from datetime import datetime
-
-        pdf["ingest_time"] = datetime.utcnow()
-
-        # Add symbol column by querying company_name → symbol mapping
-        # For now, use a placeholder. In production, query ClickHouse symbol_master table
-        if "symbol" not in pdf.columns:
-            if "company_name" in pdf.columns:
-                # Extract symbol from company name (simplified - first word + Ltd/Limited removed)
-                pdf["symbol"] = (
-                    pdf["company_name"]
+            missing_sym = pdf["symbol"].isin(["", "NAN", "NONE"])
+            if missing_sym.any() and "company_name" in pdf.columns:
+                fallback_sym = (
+                    pdf.loc[missing_sym, "company_name"]
+                    .fillna("UNKNOWN")
                     .astype(str)
                     .str.strip()
                     .str.upper()
                     .str.replace(r"\s+(LIMITED|LTD|COMPANY|CO).*$", "", regex=True)
                     .str.replace(r"\s+", "", regex=True)
-                    .str[:20]  # Limit to 20 chars
+                    .str[:20]
                 )
-            else:
-                pdf["symbol"] = "UNKNOWN"
+                pdf.loc[missing_sym, "symbol"] = fallback_sym
+        else:
+            pdf["symbol"] = "UNKNOWN"
 
-        # Normalize year
-        if "year" in pdf.columns:
-            try:
-                pdf["year"] = pd.to_numeric(pdf["year"], errors="coerce").fillna(0).astype(int)
-            except Exception:
-                pass
+        # Statement type -> STANDALONE / CONSOLIDATED
+        pdf["statement_type"] = (
+            pdf["statement_type_raw"]
+            .fillna("Standalone")
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .map(
+                lambda s: "CONSOLIDATED"
+                if ("consolidat" in s and "non" not in s)
+                else "STANDALONE"
+            )
+        )
 
-        # Dates -> Date
-        for dcol in ("period_start", "period_end_date", "filing_date"):
-            if dcol in pdf.columns:
-                try:
-                    pdf[dcol] = pd.to_datetime(pdf[dcol], errors="coerce").dt.date
-                except Exception:
-                    pdf[dcol] = None
+        # Period type -> QUARTERLY / HALF_YEARLY / ANNUAL
+        pdf["period_type"] = (
+            pdf["period_type"]
+            .fillna("Quarterly")
+            .astype(str)
+            .str.strip()
+            .str.upper()
+            .map(
+                lambda s: "ANNUAL"
+                if "ANNUAL" in s
+                else ("HALF" if "HALF" in s else "QUARTERLY")
+            )
+        )
 
-        # Datetimes -> ISO strings or datetime objects
-        for dtcol in ("exchdisstime", "broadCastDate"):
-            if dtcol in pdf.columns:
-                try:
-                    pdf[dtcol] = pd.to_datetime(pdf[dtcol], errors="coerce").dt.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                except Exception:
-                    pdf[dtcol] = None
+        now_utc = datetime.now(timezone.utc)
+        pdf["ingest_time"] = now_utc
+        pdf["event_time"] = now_utc
+        pdf["source"] = pdf.get("_api_source", pd.Series("NSE", index=pdf.index)).map(
+            lambda s: "NSE_INTEGRATED" if s == "integrated" else "NSE"
+        )
+        pdf["schema_version"] = "nse-master-v2"
 
-        # Parse exchange timestamps (DD-MMM-YYYY HH:MM:SS format)
-        for dt_col in ("exchange_received_time", "exchange_dissemination_time"):
-            if dt_col in pdf.columns:
-                try:
-                    pdf[dt_col] = pd.to_datetime(
-                        pdf[dt_col], format="%d-%b-%Y %H:%M:%S", errors="coerce"
-                    )
-                except Exception:
-                    pdf[dt_col] = None
+        # Dates -> datetime.date
+        pdf["period_end_date"] = pd.to_datetime(pdf["period_end_date"], errors="coerce").dt.date
+        # Extract date portion before time for filingDate ("29-Mar-2025 14:58")
+        pdf["filing_date"] = pd.to_datetime(
+            pdf["filing_date_raw"].astype(str).str.split(" ").str[0],
+            errors="coerce",
+        ).dt.date
 
-        # Derive quarter if possible
-        if "quarter" not in pdf.columns:
-            try:
-                if "period_type" in pdf.columns:
-                    q = pdf["period_type"].astype(str).str.extract(r"Q([1-4])")[0]
-                    if q.notna().any():
-                        pdf["quarter"] = pd.to_numeric(q, errors="coerce").fillna(0).astype(int)
-                if "quarter" not in pdf.columns or pdf["quarter"].isnull().all():
-                    if "period_end_date" in pdf.columns:
-                        pdf["period_end_date"] = pd.to_datetime(
-                            pdf["period_end_date"], errors="coerce"
-                        )
-                        pdf["quarter"] = pdf["period_end_date"].dt.quarter.fillna(0).astype(int)
-            except Exception:
-                pass
+        # Timestamps -> naive UTC datetime for ClickHouse DateTime
+        pdf["exchange_dissemination_time"] = pd.to_datetime(
+            pdf["exchange_dissemination_raw"], errors="coerce"
+        )
+        pdf["exchange_received_time"] = pd.to_datetime(
+            pdf["exchange_received_raw"], errors="coerce"
+        )
 
         return pdf
 
@@ -525,19 +520,12 @@ def get_master(
     retries: int = 3,
     backoff: float = 1.0,
 ):
-    """Compatibility wrapper used by the CLI.
-
-    Accepts `start_date` and `end_date` as date objects or strings and writes
-    the master CSV to `out_dir` (or `data/` when `CI` is set).
-    """
-    # Lazy import for typing compatibility without adding top-level deps
+    """Compatibility wrapper used by the CLI."""
     from datetime import date as _date
 
     def _to_str(d):
         if isinstance(d, _date):
             return d.strftime("%d-%m-%Y")
-        if isinstance(d, str):
-            return d
         return str(d)
 
     scraper = QuarterlyResultsScraper()
@@ -552,3 +540,240 @@ def get_master(
         retries=retries,
         backoff=backoff,
     )
+
+
+@task(name="scrape-quarterly-master", retries=2, retry_delay_seconds=30)
+def scrape_quarterly_master_task(
+    start_date: date,
+    end_date: date,
+    period: str = "Quarterly",
+    symbol: str | None = None,
+    issuer: str | None = None,
+    filter_audited: bool = False,
+) -> pd.DataFrame:
+    """Fetch and normalize NSE quarterly financial master metadata."""
+    scraper = QuarterlyResultsScraper()
+    master_df = scraper.get_master(
+        from_date=start_date.strftime("%d-%m-%Y"),
+        to_date=end_date.strftime("%d-%m-%Y"),
+        period=period,
+        symbol=symbol,
+        issuer=issuer,
+        filter_audited=filter_audited,
+    )
+    return scraper.normalize_master_dataframe(master_df)
+
+
+@task(name="download-quarterly-documents", retries=1, retry_delay_seconds=10)
+def download_quarterly_documents_task(
+    norm_df: pd.DataFrame,
+    out_dir: Path | None = None,
+) -> tuple[list[Path], dict[Any, Path]]:
+    """Download XBRL documents referenced in normalized quarterly master DataFrame."""
+    scraper = QuarterlyResultsScraper()
+    return scraper.download_documents_mapped(master=norm_df, out_dir=out_dir)
+
+
+@task(name="parse-quarterly-financials")
+def parse_quarterly_financials_task(
+    norm_df: pd.DataFrame,
+    index_to_path: dict[Any, Path],
+) -> list[dict[str, Any]]:
+    """Parse XBRL XML and NSE results-data JSON payloads into merged financial rows."""
+    if norm_df is None or len(norm_df) == 0:
+        return []
+
+    from champion.parsers.xbrl_parser import parse_nse_results_data, parse_xbrl_file
+
+    scraper = QuarterlyResultsScraper()
+    merged_rows: list[dict[str, Any]] = []
+
+    with scraper._new_client(timeout=20.0) as api_client:
+        for idx, master_row in norm_df.iterrows():
+            master_dict = master_row.to_dict()
+            parsed_dict: dict[str, Any] = {}
+            doc_path = index_to_path.get(idx)
+            if doc_path and str(doc_path).lower().endswith(".xml"):
+                try:
+                    parsed_dict = parse_xbrl_file(Path(doc_path))
+                except Exception as e:
+                    logger.warning("xbrl_parse_failed", path=str(doc_path), error=str(e))
+            elif master_dict.get("params") and master_dict.get("seq_number"):
+                try:
+                    payload = scraper.fetch_results_data_json(api_client, master_dict)
+                    if payload:
+                        parsed_dict = parse_nse_results_data(payload, master_meta=master_dict)
+                except Exception as e:
+                    logger.warning("results_data_parse_failed", index=str(idx), error=str(e))
+
+            merged_row = {**parsed_dict, **master_dict}
+            for key, value in parsed_dict.items():
+                if value is not None and not (isinstance(value, float) and pd.isna(value)):
+                    master_val = master_dict.get(key)
+                    if (
+                        key in ("symbol", "statement_type", "period_end_date", "filing_date", "company_name")
+                        and master_val is not None
+                        and not pd.isna(master_val)
+                    ):
+                        continue
+                    merged_row[key] = value
+
+            cleaned_row: dict[str, Any] = {}
+            for k, v in merged_row.items():
+                if isinstance(v, pd.Timestamp):
+                    cleaned_row[k] = None if pd.isna(v) else v.to_pydatetime()
+                elif isinstance(v, float) and pd.isna(v):
+                    cleaned_row[k] = None
+                elif v is pd.NaT:
+                    cleaned_row[k] = None
+                else:
+                    cleaned_row[k] = v
+            merged_rows.append(cleaned_row)
+
+    return merged_rows
+
+
+@task(name="write-quarterly-financials-parquet")
+def write_quarterly_parquet_task(
+    merged_rows: list[dict[str, Any]],
+    start_date: date,
+    end_date: date,
+    output_base_path: str | None = None,
+) -> str:
+    """Write merged quarterly financial records to Parquet."""
+    if not merged_rows:
+        return ""
+
+    base = Path(output_base_path) if output_base_path else (config.storage.data_dir / "lake")
+    out_dir = base / "reference" / "quarterly_financials" / f"year={end_date.year}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / f"quarterly_financials_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.parquet"
+
+    pldf = pl.DataFrame(merged_rows, infer_schema_length=len(merged_rows), strict=False)
+    pldf.write_parquet(out_file, compression="snappy")
+    logger.info("quarterly_parquet_written", path=str(out_file), rows=len(pldf))
+    return str(out_file)
+
+
+@task(name="load-quarterly-financials-clickhouse")
+def load_quarterly_clickhouse_task(merged_rows: list[dict[str, Any]]) -> int:
+    """Batch load merged quarterly financial records into ClickHouse."""
+    if not merged_rows:
+        return 0
+
+    from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
+
+    loader = ClickHouseLoader()
+    loader.connect()
+    try:
+        pldf = pl.DataFrame(merged_rows, infer_schema_length=len(merged_rows), strict=False)
+        rows_inserted = loader.insert_polars_dataframe(
+            table="quarterly_financials",
+            df=pldf,
+            batch_size=10000,
+            dry_run=False,
+        )
+        return int(rows_inserted)
+    finally:
+        loader.disconnect()
+
+
+@flow(
+    name="quarterly-financials-etl",
+    description="ETL flow for NSE quarterly financial filings (XBRL & results-data)",
+    log_prints=True,
+)
+def quarterly_financials_etl_flow(
+    start_date: date | None = None,
+    end_date: date | None = None,
+    symbol: str | None = None,
+    issuer: str | None = None,
+    period: str = "Quarterly",
+    filter_audited: bool = False,
+    output_base_path: str | None = None,
+    load_to_clickhouse: bool = False,
+) -> dict[str, Any]:
+    """Complete ETL flow for NSE quarterly financial filings.
+
+    Args:
+        start_date: Start date (defaults to today).
+        end_date: End date (defaults to today).
+        symbol: Optional symbol filter (e.g., TCS).
+        issuer: Optional issuer name filter.
+        period: Filing period (default: Quarterly).
+        filter_audited: Only keep audited filings if True.
+        output_base_path: Base path for Parquet output.
+        load_to_clickhouse: Whether to load records into ClickHouse.
+
+    Returns:
+        Summary dictionary with record counts and output paths.
+    """
+    flow_start = time.time()
+    sd = start_date or date.today()
+    ed = end_date or date.today()
+
+    logger.info(
+        "starting_quarterly_financials_etl_flow",
+        start_date=str(sd),
+        end_date=str(ed),
+        symbol=symbol,
+        load_to_clickhouse=load_to_clickhouse,
+    )
+
+    mlflow.set_experiment("quarterly-financials-etl")
+    run_label = f"quarterly-{symbol or 'all'}-{sd.strftime('%Y%m%d')}"
+    with mlflow.start_run(run_name=run_label):
+        mlflow.log_param("start_date", str(sd))
+        mlflow.log_param("end_date", str(ed))
+        mlflow.log_param("symbol", symbol or "ALL")
+        mlflow.log_param("period", period)
+        mlflow.log_param("filter_audited", filter_audited)
+        mlflow.log_param("load_to_clickhouse", load_to_clickhouse)
+
+        norm_df = scrape_quarterly_master_task(
+            start_date=sd,
+            end_date=ed,
+            period=period,
+            symbol=symbol,
+            issuer=issuer,
+            filter_audited=filter_audited,
+        )
+        records_found = len(norm_df) if norm_df is not None else 0
+        mlflow.log_metric("records_found", records_found)
+
+        saved_files, index_to_path = download_quarterly_documents_task(norm_df=norm_df)
+        mlflow.log_metric("documents_downloaded", len(saved_files))
+
+        merged_rows = parse_quarterly_financials_task(norm_df=norm_df, index_to_path=index_to_path)
+        mlflow.log_metric("records_parsed", len(merged_rows))
+
+        parquet_file = write_quarterly_parquet_task(
+            merged_rows=merged_rows,
+            start_date=sd,
+            end_date=ed,
+            output_base_path=output_base_path,
+        )
+
+        rows_loaded = 0
+        if load_to_clickhouse and merged_rows:
+            rows_loaded = load_quarterly_clickhouse_task(merged_rows=merged_rows)
+            mlflow.log_metric("clickhouse_rows_loaded", rows_loaded)
+
+        duration = time.time() - flow_start
+        mlflow.log_metric("flow_duration_seconds", duration)
+        mlflow.log_param("status", "success")
+
+        summary = {
+            "status": "success",
+            "start_date": str(sd),
+            "end_date": str(ed),
+            "symbol": symbol,
+            "records_found": records_found,
+            "documents_downloaded": len(saved_files),
+            "records_parsed": len(merged_rows),
+            "parquet_file": parquet_file,
+            "rows_loaded": rows_loaded,
+            "duration_seconds": duration,
+        }
+        logger.info("quarterly_financials_etl_flow_complete", **summary)
+        return summary

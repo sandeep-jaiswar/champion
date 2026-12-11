@@ -5,10 +5,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import typer
+from dotenv import load_dotenv
 from rich.console import Console
 
 from champion.config import config
 from champion.utils.logger import configure_logging, get_logger
+
+load_dotenv()
 
 # Default MLflow backend to local file store unless explicitly set
 os.environ.setdefault("MLFLOW_TRACKING_URI", "file:./mlruns")
@@ -378,19 +381,63 @@ def etl_ohlc(
 
 @etl_app.command("corporate-actions")
 def etl_corporate_actions(
+    effective_date: str | None = typer.Option(
+        None, "--date", "-d", help="Effective date (YYYY-MM-DD, default: today)"
+    ),
+    start_date: str | None = typer.Option(
+        None, "--start", help="Start date (YYYY-MM-DD) for range run"
+    ),
+    end_date: str | None = typer.Option(
+        None, "--end", help="End date (YYYY-MM-DD) for range run"
+    ),
+    output_base_path: str | None = typer.Option(
+        None, "--output", help="Base output path (default: data/lake)"
+    ),
+    load_to_clickhouse: bool = typer.Option(
+        True, "--load/--no-load", help="Load results into ClickHouse"
+    ),
+    chunk_days: int = typer.Option(
+        180, "--chunk-days", help="Window size in days for multi-year scrapes"
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
 ):
     """Run corporate actions ETL flow.
 
-    [bold]Example:[/bold]
+    [bold]Examples:[/bold]
         champion etl corporate-actions
+        champion etl corporate-actions --start 2015-01-01 --end 2026-12-07
     """
+    if (start_date and not end_date) or (end_date and not start_date):
+        typer.secho(
+            "Both --start and --end must be provided together",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(1)
+
     try:
         from champion.orchestration.flows.corporate_actions_flow import (
             corporate_actions_etl_flow,
         )
 
-        corporate_actions_etl_flow()
+        eff_dt = validate_date_format(effective_date) if effective_date else None
+        start_dt = validate_date_format(start_date) if start_date else None
+        end_dt = validate_date_format(end_date) if end_date else None
+        if start_dt and end_dt and start_dt > end_dt:
+            typer.secho("start_date must be before or equal to end_date", fg=typer.colors.RED)
+            raise typer.Exit(1)
+
+        result = corporate_actions_etl_flow(
+            effective_date=eff_dt,
+            output_base_path=output_base_path,
+            load_to_clickhouse=load_to_clickhouse,
+            start_date=start_dt,
+            end_date=end_dt,
+            chunk_days=chunk_days,
+        )
+        typer.echo(
+            f"Corporate actions ETL completed: {result.get('events_processed', 0)} events, "
+            f"clickhouse_rows={result.get('clickhouse_rows', 0)}"
+        )
     except (ImportError, ModuleNotFoundError) as e:
         typer.secho(
             f"Corporate actions ETL failed to start: {e}. Did tasks migrate to champion.*?",
@@ -464,10 +511,9 @@ def etl_quarterly_financials(
         champion etl quarterly-financials --symbol TCS --load
     """
     try:
-        import polars as pl
-
-        from champion.orchestration.flows.quarterly_financial_flow import QuarterlyResultsScraper
-        from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
+        from champion.orchestration.flows.quarterly_financial_flow import (
+            quarterly_financials_etl_flow,
+        )
 
         if start_date and end_date:
             sd = validate_date_format(start_date)
@@ -476,146 +522,21 @@ def etl_quarterly_financials(
             sd = date.today()
             ed = date.today()
 
-        console.print("[bold]Phase 1: Fetching master data and downloading documents...[/bold]")
-
-        master_df = QuarterlyResultsScraper().get_master(
-            from_date=sd.strftime("%d-%m-%Y"),
-            to_date=ed.strftime("%d-%m-%Y"),
+        result = quarterly_financials_etl_flow(
+            start_date=sd,
+            end_date=ed,
             symbol=symbol,
             issuer=issuer,
             filter_audited=filter_audited,
+            load_to_clickhouse=load_to_clickhouse,
         )
-
-        console.print(f"[green]✓[/green] Found {len(master_df)} quarterly financial records")
-
-        scraper = QuarterlyResultsScraper()
-        # normalize dataframe and write canonical parquet
-        norm_df = scraper.normalize_master_dataframe(master_df)
-        # download documents and capture saved file paths (use normalized dataframe)
-        saved_files = scraper.download_documents(master=norm_df)
-
-        console.print(f"[green]✓[/green] Downloaded {len(saved_files)} documents")
-
-        console.print(f"[green]✓[/green] Downloaded {len(saved_files)} documents")
-
-        # Phase 2: Parse XBRL files and prepare for batch insert
-        console.print("\n[bold]Phase 2: Parsing XBRL documents...[/bold]")
-        parsed_rows = []
-        try:
-            from champion.parsers.xbrl_parser import parse_xbrl_file
-
-            for idx, p in enumerate(saved_files):
-                try:
-                    if str(p).lower().endswith(".xml"):
-                        rec = parse_xbrl_file(Path(p))
-                        parsed_rows.append(rec)
-                        if (idx + 1) % 100 == 0:
-                            console.print(f"  Parsed {idx + 1}/{len(saved_files)} files...")
-                except Exception as e:
-                    if verbose:
-                        console.print(f"[yellow]⊘ Failed to parse: {p} - {e}[/yellow]")
-            console.print(f"[green]✓[/green] Successfully parsed {len(parsed_rows)} XBRL files")
-        except Exception as e:
-            console.print(f"[yellow]⚠ XBRL parser not available or failed: {e}[/yellow]")
-            parsed_rows = []
-
-        # Phase 2.5: Merge master metadata with parsed XBRL data
-        if parsed_rows and norm_df is not None and len(norm_df) > 0:
-            console.print("\n[bold]Phase 2.5: Merging master data with XBRL financials...[/bold]")
-            try:
-                # Convert parsed rows to DataFrame for easier merging
-                import pandas as pd
-
-                parsed_df = pd.DataFrame(parsed_rows)
-
-                # Ensure period_end_date is in the same format for both
-                if "period_end_date" in parsed_df.columns:
-                    parsed_df["period_end_date"] = pd.to_datetime(
-                        parsed_df["period_end_date"], errors="coerce"
-                    ).dt.date
-                if "period_end_date" in norm_df.columns:
-                    norm_df["period_end_date"] = pd.to_datetime(
-                        norm_df["period_end_date"], errors="coerce"
-                    ).dt.date
-
-                # Merge strategy: Use period_end_date as primary key since symbols may differ
-                # between master (full company name) and XBRL (exchange symbol)
-                # For each parsed row, find corresponding master row by period_end_date
-                merged_rows = []
-                for _, parsed_row in parsed_df.iterrows():
-                    parsed_dict = parsed_row.to_dict()
-                    period_end = parsed_dict.get("period_end_date")
-
-                    # Find matching master row by period_end_date
-                    if period_end and period_end in norm_df["period_end_date"].values:
-                        matching_master = (
-                            norm_df[norm_df["period_end_date"] == period_end].iloc[0].to_dict()
-                        )
-                        # Merge: master metadata + XBRL financials
-                        # Prefer master values for metadata fields, XBRL values for financial metrics
-                        merged_row = {**parsed_dict, **matching_master}
-                        # But keep XBRL financial metrics (don't overwrite with master NULLs)
-                        for key, value in parsed_dict.items():
-                            if value is not None and pd.notna(value):
-                                # Keep non-null XBRL values
-                                merged_row[key] = value
-                        merged_rows.append(merged_row)
-                    else:
-                        # No matching master row, use XBRL data only
-                        merged_rows.append(parsed_dict)
-
-                if merged_rows:
-                    norm_df = pd.DataFrame(merged_rows)
-                    console.print(
-                        f"[green]✓[/green] Merged {len(norm_df)} records with XBRL financials"
-                    )
-                else:
-                    console.print("[yellow]⚠ No records merged - using master data only[/yellow]")
-            except Exception as e:
-                console.print(f"[yellow]⚠ Merge failed: {e}[/yellow]")
-                if verbose:
-                    import traceback
-
-                    console.print(traceback.format_exc())
-
-        # Phase 3: Batch load into ClickHouse
-        if load_to_clickhouse and (norm_df is not None or parsed_rows):
-            console.print("\n[bold]Phase 3: Batch loading to ClickHouse...[/bold]")
-            try:
-                loader = ClickHouseLoader(
-                    host="localhost", port=8123, user="default", password="", database="champion"
-                )
-                loader.connect()
-
-                total_rows = 0
-
-                # Load merged data (master + XBRL financials)
-                if norm_df is not None and len(norm_df) > 0:
-                    try:
-                        pldf = pl.from_pandas(norm_df)
-                        rows_inserted = loader.insert_polars_dataframe(
-                            table="quarterly_financials", df=pldf, batch_size=10000, dry_run=False
-                        )
-                        total_rows += rows_inserted
-                        console.print(
-                            f"[green]✓[/green] Loaded merged data: {rows_inserted:,} rows"
-                        )
-                    except Exception as e:
-                        console.print(f"[red]✗[/red] Failed to load data: {e}")
-                        if verbose:
-                            import traceback
-
-                            console.print(traceback.format_exc())
-
-                loader.disconnect()
-                console.print(
-                    f"\n[bold]Batch load complete:[/bold] {total_rows:,} total rows loaded into ClickHouse"
-                )
-            except Exception as e:
-                console.print(f"[red]✗ Batch load failed: {e}[/red]")
-                if verbose:
-                    logger.error("Batch load failed", error=str(e))
-                raise
+        console.print(
+            f"[green]✓[/green] Quarterly financials ETL complete: "
+            f"{result.get('records_found', 0)} found, "
+            f"{result.get('documents_downloaded', 0)} downloaded, "
+            f"{result.get('records_parsed', 0)} parsed, "
+            f"{result.get('rows_loaded', 0)} loaded"
+        )
     except (ImportError, ModuleNotFoundError) as e:
         typer.secho(
             f"quarterly financials ETL failed to start: {e}. Did tasks migrate to champion.*?",
@@ -627,6 +548,224 @@ def etl_quarterly_financials(
             f"quarterly financials ETL execution failed: {e}",
             fg=typer.colors.RED,
         )
+        raise
+
+
+@etl_app.command("symbol-master")
+def etl_symbol_master(
+    output_base_path: str | None = typer.Option(
+        None, "--output", help="Base output path (default: data/lake)"
+    ),
+    load_to_clickhouse: bool = typer.Option(
+        True, "--load/--no-load", help="Load results into ClickHouse"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip ClickHouse load"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+):
+    """Run NSE symbol master (EQUITY_L) ETL flow.
+
+    [bold]Example:[/bold]
+        champion etl symbol-master
+        champion etl symbol-master --no-load
+    """
+    try:
+        from champion.orchestration.flows.symbol_master_flow import symbol_master_etl_flow
+
+        result = symbol_master_etl_flow(
+            output_base_path=output_base_path,
+            load_to_clickhouse=load_to_clickhouse,
+            dry_run=dry_run,
+        )
+        console.print(
+            f"[green]✓[/green] Symbol master ETL complete: "
+            f"{result.get('rows_parsed', 0)} rows -> {result.get('parquet_file', '')}"
+        )
+    except Exception as e:
+        typer.secho(f"Symbol master ETL execution failed: {e}", fg=typer.colors.RED)
+        raise
+
+
+@etl_app.command("option-chain")
+def etl_option_chain(
+    symbols: str = typer.Option(
+        "NIFTY,BANKNIFTY", "--symbols", "-s", help="Comma-separated underlying symbols"
+    ),
+    output_dir: str = typer.Option(
+        "data/option_chain", "--output", help="Output directory for Parquet/JSON files"
+    ),
+    save_raw_json: bool = typer.Option(
+        True, "--save-json/--no-save-json", help="Persist raw JSON responses"
+    ),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+):
+    """Run NSE option chain ETL flow.
+
+    [bold]Example:[/bold]
+        champion etl option-chain --symbols NIFTY,BANKNIFTY
+    """
+    try:
+        from champion.orchestration.flows.flows import nse_option_chain_flow
+
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+        result = nse_option_chain_flow(
+            symbols=sym_list,
+            output_dir=output_dir,
+            save_raw_json=save_raw_json,
+        )
+        console.print(
+            f"[green]✓[/green] Option chain ETL complete: "
+            f"{result.get('successful', 0)}/{result.get('total_symbols', 0)} symbols, "
+            f"{result.get('total_rows', 0)} rows"
+        )
+    except Exception as e:
+        typer.secho(f"Option chain ETL execution failed: {e}", fg=typer.colors.RED)
+        raise
+
+
+@etl_app.command("shareholding")
+def etl_shareholding(
+    source: str = typer.Option(
+        "nse", "--source", help="Data source: nse (default) or bse"
+    ),
+    start_date: str | None = typer.Option(
+        None, "--start", help="Start date (YYYY-MM-DD, NSE only)"
+    ),
+    end_date: str | None = typer.Option(
+        None, "--end", help="End date (YYYY-MM-DD, NSE only)"
+    ),
+    symbol: str | None = typer.Option(
+        None, "--symbol", help="Single NSE symbol to query full history"
+    ),
+    fetch_xbrl: bool = typer.Option(
+        False, "--fetch-xbrl", help="Enrich NSE filings with XBRL FII/DII/MF breakdown"
+    ),
+    max_xbrl: int | None = typer.Option(
+        None, "--max-xbrl", help="Optional limit on number of XBRL XMLs to download"
+    ),
+    scrip_codes: str = typer.Option(
+        "500325", "--scrip-codes", "-c", help="Comma-separated BSE scrip codes (BSE only)"
+    ),
+    symbols: str | None = typer.Option(
+        None, "--symbols", "-s", help="Comma-separated trading symbols"
+    ),
+    quarter_end_date: str | None = typer.Option(
+        None, "--date", "-d", help="Quarter end date (YYYY-MM-DD, BSE only)"
+    ),
+    output_base_path: str | None = typer.Option(
+        None, "--output", help="Base output path (default: data/lake)"
+    ),
+    load_to_clickhouse: bool = typer.Option(
+        True, "--load/--no-load", help="Load results into ClickHouse"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip ClickHouse load"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+):
+    """Run shareholding pattern ETL flow (NSE corporate filings or BSE).
+
+    [bold]Examples:[/bold]
+        champion etl shareholding --start 2024-01-01 --end 2026-12-07
+        champion etl shareholding --symbol RELIANCE --fetch-xbrl
+        champion etl shareholding --source bse --scrip-codes 500325 --symbols RELIANCE
+    """
+    try:
+        src = source.strip().lower()
+        if src == "nse":
+            from champion.orchestration.flows.shareholding_flow import nse_shareholding_etl_flow
+
+            sd = validate_date_format(start_date) if start_date else None
+            ed = validate_date_format(end_date) if end_date else None
+            xbrl_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+            result = nse_shareholding_etl_flow(
+                start_date=sd,
+                end_date=ed,
+                symbol=symbol,
+                fetch_xbrl=fetch_xbrl,
+                xbrl_symbols=xbrl_syms,
+                max_xbrl=max_xbrl,
+                output_base_path=output_base_path,
+                load_to_clickhouse=load_to_clickhouse,
+                dry_run=dry_run,
+            )
+            console.print(
+                f"[green]✓[/green] NSE shareholding ETL complete: "
+                f"{result.get('normalized_records', 0)} records, "
+                f"{result.get('xbrl_enriched', 0)} XBRL enriched, "
+                f"{result.get('rows_loaded', 0)} loaded to ClickHouse"
+            )
+        elif src == "bse":
+            from champion.orchestration.flows.shareholding_flow import bse_shareholding_etl_flow
+
+            codes = [c.strip() for c in scrip_codes.split(",") if c.strip()]
+            syms = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+            qed = validate_date_format(quarter_end_date) if quarter_end_date else None
+            result = bse_shareholding_etl_flow(
+                scrip_codes=codes,
+                symbols=syms,
+                quarter_end_date=qed,
+                output_base_path=output_base_path,
+                load_to_clickhouse=load_to_clickhouse,
+                dry_run=dry_run,
+            )
+            console.print(
+                f"[green]✓[/green] BSE shareholding ETL complete: "
+                f"{result.get('files_scraped', 0)} scraped, {result.get('rows_parsed', 0)} parsed"
+            )
+        else:
+            console.print(f"[red]Unknown shareholding source: {source}. Use 'nse' or 'bse'.[/red]")
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as e:
+        typer.secho(f"Shareholding ETL execution failed: {e}", fg=typer.colors.RED)
+        raise
+
+
+@etl_app.command("mca-financials")
+def etl_mca_financials(
+    scrip_codes: str = typer.Option(
+        "500325", "--scrip-codes", "-c", help="Comma-separated BSE scrip codes"
+    ),
+    symbols: str | None = typer.Option(
+        None, "--symbols", "-s", help="Comma-separated trading symbols matching scrip codes"
+    ),
+    start_date: str | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD)"),
+    end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD)"),
+    output_base_path: str | None = typer.Option(
+        None, "--output", help="Base output path (default: data/lake)"
+    ),
+    load_to_clickhouse: bool = typer.Option(
+        False, "--load/--no-load", help="Load results into ClickHouse"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip ClickHouse load"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+):
+    """Run MCA/BSE financial statements ETL flow.
+
+    [bold]Example:[/bold]
+        champion etl mca-financials --scrip-codes 500325 --symbols RELIANCE
+    """
+    try:
+        from champion.orchestration.flows.mca_financials_flow import mca_financials_etl_flow
+
+        codes = [c.strip() for c in scrip_codes.split(",") if c.strip()]
+        syms = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+        fd = validate_date_format(start_date) if start_date else None
+        td = validate_date_format(end_date) if end_date else None
+        result = mca_financials_etl_flow(
+            scrip_codes=codes,
+            symbols=syms,
+            from_date=fd,
+            to_date=td,
+            output_base_path=output_base_path,
+            load_to_clickhouse=load_to_clickhouse,
+            dry_run=dry_run,
+        )
+        console.print(
+            f"[green]✓[/green] MCA financials ETL complete: "
+            f"{result.get('files_scraped', 0)} scraped, {result.get('rows_parsed', 0)} parsed"
+        )
+    except Exception as e:
+        typer.secho(f"MCA financials ETL execution failed: {e}", fg=typer.colors.RED)
         raise
 
 
@@ -710,125 +849,19 @@ def equity_list(
         champion warehouse load-equity-list
         champion warehouse load-equity-list --no-load
     """
-    # Local imports to avoid top-level dependency issues during help/info runs
-    from io import BytesIO
-
-    import httpx
-    import pandas as pd
-    import polars as pl
-
-    base_path = Path(output_base_path or "data/lake")
-
-    origin_url = "https://nsewebsite-staging.nseindia.com"
-    url = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
-
     try:
-        resp = httpx.get(
-            url, headers={"Origin": origin_url, "User-Agent": "champion-cli/1.0"}, timeout=30.0
+        from champion.orchestration.flows.symbol_master_flow import symbol_master_etl_flow
+
+        result = symbol_master_etl_flow(
+            output_base_path=output_base_path,
+            load_to_clickhouse=load_to_clickhouse,
         )
+        typer.echo(f"Wrote Parquet to: {result.get('parquet_file', '')}")
+        if load_to_clickhouse and result.get("load_stats") is not None:
+            typer.echo(f"ClickHouse load complete: {result['load_stats']}")
     except Exception as e:
-        typer.secho(f"Failed to fetch equity list: {e}", fg=typer.colors.RED)
+        typer.secho(f"Symbol master ETL failed: {e}", fg=typer.colors.RED)
         raise typer.Exit(1) from e
-
-    if resp.status_code != 200:
-        typer.secho(
-            f"No data equity list available (status {resp.status_code})", fg=typer.colors.RED
-        )
-        raise typer.Exit(1)
-
-    try:
-        # Read into pandas to perform robust column-normalisation, then convert to Polars
-        pdf = pd.read_csv(BytesIO(resp.content))
-    except Exception as e:
-        typer.secho(f"Failed to parse equity CSV: {e}", fg=typer.colors.RED)
-        raise typer.Exit(1) from e
-
-    # Normalise column names by stripping whitespace
-    pdf.rename(columns=lambda c: c.strip() if isinstance(c, str) else c, inplace=True)
-
-    # Map CSV columns to ClickHouse `symbol_master` columns
-    column_map = {
-        "SYMBOL": "symbol",
-        "NAME OF COMPANY": "company_name",
-        "SERIES": "series",
-        "DATE OF LISTING": "listing_date",
-        "FACE VALUE": "face_value",
-        "ISIN NUMBER": "isin",
-        "PAID UP VALUE": "paid_up_value",
-        "MARKET LOT": "lot_size",
-    }
-
-    # Apply mapping for columns that exist
-    existing_map = {k: v for k, v in column_map.items() if k in pdf.columns}
-    pdf = pdf.rename(columns=existing_map)
-
-    # Parse listing_date which is in formats like '06-OCT-2008'
-    if "listing_date" in pdf.columns:
-        try:
-            pdf["listing_date"] = pd.to_datetime(
-                pdf["listing_date"], format="%d-%b-%Y", errors="coerce"
-            ).dt.date
-        except Exception:
-            pdf["listing_date"] = pd.to_datetime(pdf["listing_date"], errors="coerce").dt.date
-
-    # Ensure numeric types
-    if "face_value" in pdf.columns:
-        pdf["face_value"] = pd.to_numeric(pdf["face_value"], errors="coerce")
-    if "paid_up_value" in pdf.columns:
-        pdf["paid_up_value"] = pd.to_numeric(pdf["paid_up_value"], errors="coerce")
-    if "lot_size" in pdf.columns:
-        pdf["lot_size"] = pd.to_numeric(pdf["lot_size"], errors="coerce").astype("Int64")
-
-    # Add valid_from as ISO date string if missing
-    if "valid_from" not in pdf.columns:
-        pdf["valid_from"] = date.today().isoformat()
-
-    # Convert to Polars and write Parquet to data lake
-    try:
-        pldf = pl.from_pandas(pdf)
-    except Exception:
-        # If conversion fails, fall back to reading via Polars directly
-        try:
-            pldf = pl.read_csv(BytesIO(resp.content))
-        except Exception as e:
-            typer.secho(f"Failed to create DataFrame: {e}", fg=typer.colors.RED)
-            raise typer.Exit(1) from e
-
-    # Ensure `valid_from` column exists so ClickHouse partitioning is sane
-    if "valid_from" not in pldf.columns:
-        try:
-            pldf = pldf.with_columns(pl.lit(date.today().isoformat()).alias("valid_from"))
-        except Exception:
-            # Best-effort: fall back to adding via pandas before writing
-            pdf["valid_from"] = date.today().isoformat()
-            pldf = pl.from_pandas(pdf)
-
-    # Build storage paths
-    today = date.today().isoformat()
-    target_dir = base_path / "raw" / "symbol_master" / f"date={today}"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    parquet_path = target_dir / "symbol_master.parquet"
-
-    try:
-        pldf.write_parquet(parquet_path)
-    except Exception as e:
-        typer.secho(f"Failed to write Parquet file: {e}", fg=typer.colors.RED)
-        raise typer.Exit(1) from e
-
-    typer.echo(f"Wrote Parquet to: {parquet_path}")
-
-    if load_to_clickhouse:
-        try:
-            from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
-
-            loader = ClickHouseLoader()
-            loader.connect()
-            stats = loader.load_parquet_files(table="symbol_master", source_path=str(target_dir))
-            loader.disconnect()
-            typer.echo(f"ClickHouse load complete: {stats}")
-        except Exception as e:
-            typer.secho(f"ClickHouse load failed: {e}", fg=typer.colors.RED)
-            raise typer.Exit(1) from e
 
 
 @orchestrate_app.command("backfill")
@@ -842,7 +875,7 @@ def orchestrate_backfill(
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
 ) -> None:
-    """Backfill NSE data for a date range (two-phase: download then batch load).
+    """Backfill NSE data for a date range via Prefect backfill flow.
 
     [bold]Example:[/bold]
         champion orchestrate backfill --start 2024-01-01 --end 2024-01-31
@@ -858,112 +891,66 @@ def orchestrate_backfill(
             console.print("[red]Backfill only supported for bhavcopy[/red]")
             raise typer.Exit(1)
 
-        import polars as pl
+        from champion.orchestration.flows.flows import bhavcopy_backfill_flow
 
-        from champion.config import config
-        from champion.scrapers.bhavcopy import BhavcopyScraper
-        from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
-
-        scraper = BhavcopyScraper()
-
-        # Phase 1: Download all data files for the date range
-        console.print("[bold]Phase 1: Downloading data files...[/bold]")
-        current = start
-        successful_dates = []
-        download_failures = 0
-
-        while current <= end:
-            try:
-                scraper.scrape(current, dry_run=dry_run)
-                successful_dates.append(current)
-                console.print(f"[green]✓ Downloaded[/green] {current}")
-                if verbose:
-                    logger.info("Downloaded data for date", date=current)
-            except Exception as e:
-                download_failures += 1
-                console.print(f"[yellow]⊘ Skipped[/yellow] {current}: {e}")
-                if verbose:
-                    logger.warning("Download failed for date", date=current, error=str(e))
-
-            current = current + timedelta(days=1)
-
-        console.print(
-            f"\n[bold]Download phase complete:[/bold] {len(successful_dates)} downloaded, {download_failures} failed\n"
+        summary = bhavcopy_backfill_flow(
+            start_date=start,
+            end_date=end,
+            load_to_clickhouse=load_to_clickhouse,
+            dry_run=dry_run,
         )
-
-        # Phase 2: Batch load all parquet files to ClickHouse using compressed HTTP
-        if load_to_clickhouse and successful_dates:
-            console.print("[bold]Phase 2: Batch loading to ClickHouse...[/bold]")
-
-            try:
-                # Initialize loader with compression for better batch performance
-                loader = ClickHouseLoader(
-                    host="localhost",
-                    port=8123,  # HTTP port with compression
-                    user="default",
-                    password="",
-                    database="champion",
-                )
-                loader.connect()
-
-                total_rows = 0
-                for trade_date in successful_dates:
-                    # Build path to parquet file
-                    parquet_path = (
-                        config.storage.data_dir
-                        / "lake"
-                        / "normalized"
-                        / "equity_ohlc"
-                        / f"year={trade_date.year}"
-                        / f"month={trade_date.month:02d}"
-                        / f"day={trade_date.day:02d}"
-                        / f"bhavcopy_{trade_date.strftime('%Y%m%d')}.parquet"
-                    )
-
-                    if parquet_path.exists():
-                        try:
-                            # Read parquet and insert using compressed HTTP
-                            df = pl.read_parquet(str(parquet_path))
-                            rows_inserted = loader.insert_polars_dataframe(
-                                table="normalized_equity_ohlc",
-                                df=df,
-                                batch_size=100000,
-                                dry_run=False,
-                            )
-                            total_rows += rows_inserted
-                            console.print(
-                                f"[green]✓ Loaded[/green] {trade_date} ({rows_inserted:,} rows)"
-                            )
-                            if verbose:
-                                logger.info(
-                                    "Loaded data for date", date=trade_date, rows=rows_inserted
-                                )
-                        except Exception as e:
-                            console.print(f"[red]✗ Load failed[/red] {trade_date}: {e}")
-                            if verbose:
-                                logger.error("Load failed for date", date=trade_date, error=str(e))
-                    else:
-                        console.print(f"[yellow]⊘ Parquet not found[/yellow] {trade_date}")
-
-                loader.disconnect()
-                console.print(
-                    f"\n[bold]Batch load complete:[/bold] {total_rows:,} rows loaded into ClickHouse"
-                )
-
-            except Exception as e:
-                console.print(f"[red]✗ Batch load failed: {e}[/red]")
-                if verbose:
-                    logger.error("Batch load failed", error=str(e))
-                raise
-        elif not load_to_clickhouse:
-            console.print("[yellow]Skipping load phase (--no-load flag set)[/yellow]")
-        else:
-            console.print("[yellow]No data to load (all downloads failed)[/yellow]")
-
+        console.print(
+            f"[green]✓[/green] Backfill complete: "
+            f"{len(summary['processed_dates'])} dates processed, "
+            f"{len(summary['failed_dates'])} failed, "
+            f"{summary['total_rows_processed']:,} rows"
+        )
+    except typer.Exit:
+        raise
     except Exception as e:
         logger.error("Backfill failed", error=str(e), exc_info=True)
         console.print(f"[red]✗ Backfill failed: {e}[/red]")
         raise typer.Exit(1) from e
+
+
+@orchestrate_app.command("list-flows")
+def orchestrate_list_flows(
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+) -> None:
+    """List all wired Prefect ingestion flows.
+
+    [bold]Example:[/bold]
+        champion orchestrate list-flows
+    """
+    from champion.orchestration.deployments import list_ingestion_flows
+
+    flows = list_ingestion_flows()
+    for item in flows:
+        sched = item["cron"] or "manual"
+        console.print(f"- [bold]{item['flow_name']}[/bold] ({item['deployment_name']}) [{sched}]")
+        if verbose:
+            console.print(f"    {item['description']}")
+
+
+@orchestrate_app.command("deploy")
+def orchestrate_deploy(
+    work_queue: str = typer.Option("default", "--queue", "-q", help="Prefect work queue name"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Build deployments without applying"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+) -> None:
+    """Register Prefect deployments for all ingestion flows.
+
+    [bold]Example:[/bold]
+        champion orchestrate deploy
+    """
+    from champion.orchestration.deployments import deploy_all_ingestion_flows
+
+    results = deploy_all_ingestion_flows(work_queue_name=work_queue, apply=not dry_run)
+    for res in results:
+        status = "applied" if res["applied"] else "built"
+        console.print(
+            f"[green]✓[/green] {res['flow_name']} -> {res['deployment_name']} ({status})"
+        )
 
 
 @validate_app.command("file")

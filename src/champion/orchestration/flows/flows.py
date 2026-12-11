@@ -1065,6 +1065,7 @@ def nse_bhavcopy_etl_flow(
     logger.info("starting_etl_flow", trade_date=str(trade_date))
 
     # Start MLflow run
+    mlflow.set_experiment("nse-bhavcopy-etl")
     with mlflow.start_run(run_name=f"bhavcopy-etl-{trade_date}"):
         try:
             # Log flow parameters
@@ -1366,8 +1367,8 @@ def create_deployment():
     Usage:
         python -m src.orchestration.flows
     """
+    from prefect.client.schemas.schedules import CronSchedule
     from prefect.deployments import Deployment
-    from prefect.server.schemas.schedules import CronSchedule
 
     # Schedule: Weekdays at 6pm IST (12:30pm UTC, considering IST is UTC+5:30)
     # Cron: 30 12 * * 1-5 (12:30 PM UTC on Mon-Fri)
@@ -1432,7 +1433,7 @@ def nse_option_chain_flow(
         ...     output_dir="data/option_chain"
         ... )
     """
-    from src.tasks.option_chain_tasks import scrape_multiple_option_chains
+    from champion.orchestration.tasks.option_chain_tasks import scrape_multiple_option_chains
 
     # Default symbols if not provided
     if symbols is None:
@@ -1445,6 +1446,7 @@ def nse_option_chain_flow(
     )
 
     # Start MLflow run
+    mlflow.set_experiment("nse-option-chain-etl")
     with mlflow.start_run(run_name=f"option_chain_{'-'.join(symbols)}"):
         mlflow.set_tag("flow_type", "option_chain")
         mlflow.log_param("symbols", ",".join(symbols))
@@ -1661,6 +1663,101 @@ def index_constituent_etl_flow(
             mlflow.log_param("status", "failed")
             mlflow.log_param("error", str(e))
             raise RuntimeError(f"Fatal error in index constituent ETL flow: {e}") from e
+
+
+@flow(
+    name="bhavcopy-backfill-etl",
+    description="Backfill NSE bhavcopy ETL pipeline across a date range",
+    log_prints=True,
+)
+def bhavcopy_backfill_flow(
+    start_date: date,
+    end_date: date,
+    output_base_path: str | None = None,
+    load_to_clickhouse: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Backfill NSE bhavcopy data over an inclusive date range.
+
+    Args:
+        start_date: Start trade date (inclusive).
+        end_date: End trade date (inclusive).
+        output_base_path: Base path for data lake output.
+        load_to_clickhouse: Whether to load parsed Parquet files into ClickHouse.
+        dry_run: If True, only download/scrape without loading to ClickHouse.
+
+    Returns:
+        Dictionary summarizing processed dates, failures, and loaded rows.
+    """
+    if start_date > end_date:
+        raise ValueError("start_date must be before or equal to end_date")
+
+    flow_start_time = time.time()
+    logger.info(
+        "starting_bhavcopy_backfill_flow",
+        start_date=str(start_date),
+        end_date=str(end_date),
+        load_to_clickhouse=load_to_clickhouse,
+        dry_run=dry_run,
+    )
+
+    mlflow.set_experiment("bhavcopy-backfill-etl")
+    with mlflow.start_run(run_name=f"bhavcopy-backfill-{start_date}-{end_date}"):
+        mlflow.log_param("start_date", str(start_date))
+        mlflow.log_param("end_date", str(end_date))
+        mlflow.log_param("load_to_clickhouse", load_to_clickhouse)
+        mlflow.log_param("dry_run", dry_run)
+
+        processed_dates: list[str] = []
+        skipped_weekends: list[str] = []
+        failed_dates: list[dict[str, str]] = []
+        total_rows = 0
+
+        cur = start_date
+        while cur <= end_date:
+            if cur.weekday() >= 5:
+                skipped_weekends.append(cur.isoformat())
+                cur = cur + timedelta(days=1)
+                continue
+
+            try:
+                if dry_run:
+                    scraper = BhavcopyScraper()
+                    scraper.scrape(cur, dry_run=True)
+                    processed_dates.append(cur.isoformat())
+                else:
+                    res = nse_bhavcopy_etl_flow(
+                        trade_date=cur,
+                        output_base_path=output_base_path,
+                        load_to_clickhouse=load_to_clickhouse,
+                        start_metrics_server_flag=False,
+                    )
+                    processed_dates.append(cur.isoformat())
+                    total_rows += int(res.get("rows_processed", 0))
+            except Exception as e:
+                logger.warning("bhavcopy_backfill_date_failed", date=str(cur), error=str(e))
+                failed_dates.append({"date": cur.isoformat(), "error": str(e)})
+
+            cur = cur + timedelta(days=1)
+
+        duration = time.time() - flow_start_time
+        mlflow.log_metric("dates_processed", len(processed_dates))
+        mlflow.log_metric("dates_failed", len(failed_dates))
+        mlflow.log_metric("total_rows_processed", total_rows)
+        mlflow.log_metric("flow_duration_seconds", duration)
+
+        summary = {
+            "status": "completed",
+            "start_date": str(start_date),
+            "end_date": str(end_date),
+            "processed_dates": processed_dates,
+            "skipped_weekends": skipped_weekends,
+            "failed_dates": failed_dates,
+            "total_rows_processed": total_rows,
+            "duration_seconds": duration,
+        }
+        logger.info("bhavcopy_backfill_flow_complete", **{k: v for k, v in summary.items() if k != "processed_dates"})
+        return summary
 
 
 if __name__ == "__main__":

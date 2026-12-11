@@ -25,9 +25,9 @@ async def lifespan(app: FastAPI):
     from champion.api.dependencies import get_clickhouse_client
     from champion.api.repositories import UserRepository
 
+    clickhouse = None
     try:
-        clickhouse = get_clickhouse_client()
-        clickhouse.connect()
+        clickhouse = get_clickhouse_client(settings=get_api_settings())
         repo = UserRepository(clickhouse)
         repo.init_table()
         print("Database tables initialized successfully")

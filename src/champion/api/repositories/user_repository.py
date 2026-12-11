@@ -118,17 +118,10 @@ class UserRepository:
                 logger.error("create_user_failed: ClickHouse client not connected")
                 raise RuntimeError("ClickHouse client not connected")
 
-            # Use insert method with list of dicts
             self.sink.client.insert(
                 "users",
-                [
-                    {
-                        "username": username,
-                        "email": email,
-                        "hashed_password": hashed_password,
-                        "disabled": int(disabled),
-                    }
-                ],
+                [[username, email, hashed_password, int(disabled)]],
+                column_names=["username", "email", "hashed_password", "disabled"],
             )
             logger.info(f"user_created: {username}")
             return True

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import csv
-from datetime import date
+import hashlib
+from collections import defaultdict
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,20 +32,50 @@ def scrape_bulk_block_deals(
         return scraper.scrape(target_date=d, deal_type=deal_type)
 
 
+def scrape_bulk_block_deals_range(
+    start_date: str | date,
+    end_date: str | date,
+    deal_type: str = "both",
+) -> dict[str, Path]:
+    """Scrape bulk and/or block deals across an inclusive date range."""
+    sd = start_date if isinstance(start_date, date) else date.fromisoformat(start_date)
+    ed = end_date if isinstance(end_date, date) else date.fromisoformat(end_date)
+    with BulkBlockDealsScraper() as scraper:
+        return scraper.scrape_range(start_date=sd, end_date=ed, deal_type=deal_type)
+
+
+def _parse_deal_date(raw_val: Any, fallback: date) -> date:
+    """Parse NSE deal date string (e.g., 01-DEC-2026) with fallback."""
+    if not raw_val:
+        return fallback
+    s = str(raw_val).strip()
+    if not s:
+        return fallback
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return fallback
+
+
 def parse_bulk_block_deals(
     file_path: str | Path,
     deal_date: str | date,
     deal_type: str,
 ) -> list[dict[str, Any]]:
     """Parse CSV deals file into standardized event dictionaries."""
-    d = deal_date if isinstance(deal_date, date) else date.fromisoformat(deal_date)
+    fallback_date = deal_date if isinstance(deal_date, date) else date.fromisoformat(deal_date)
     path = Path(file_path)
     if not path.exists():
         return []
 
-    with path.open() as f:
+    with path.open(encoding="utf-8-sig") as f:
         reader = csv.reader(f)
         columns = next(reader, [])
+
+    if not columns:
+        return []
 
     dtype_map = dict.fromkeys(columns, pl.Utf8)
     df = pl.read_csv(
@@ -52,6 +84,7 @@ def parse_bulk_block_deals(
         infer_schema_length=0,
         try_parse_dates=False,
     )
+    df = df.rename(mapping=lambda col: col.lstrip("\ufeff").replace(" ", ""))
 
     def _to_int(val: Any) -> int:
         if val is None or val == "":
@@ -82,7 +115,12 @@ def parse_bulk_block_deals(
             return 0.0
 
     events: list[dict[str, Any]] = []
+    seen_counts: dict[tuple[Any, ...], int] = defaultdict(int)
     for row in df.iter_rows(named=True):
+        row_date = _parse_deal_date(
+            row.get("Date") or row.get("DATE") or row.get("DealDate") or row.get("DEAL_DATE"),
+            fallback_date,
+        )
         symbol = str(row.get("Symbol") or row.get("SYMBOL") or "").strip()
         client = str(row.get("ClientName") or row.get("CLIENT_NAME") or "").strip()
         security_name = str(row.get("SecurityName") or row.get("SECURITY_NAME") or "").strip()
@@ -100,9 +138,20 @@ def parse_bulk_block_deals(
         remarks = str(row.get("Remarks") or row.get("REMARKS") or "").strip()
 
         if symbol and transaction_type and quantity > 0:
+            dedup_key = (
+                symbol.upper(),
+                row_date.isoformat(),
+                deal_type.upper(),
+                transaction_type,
+                client,
+                quantity,
+                round(price, 4),
+            )
+            occ = seen_counts[dedup_key]
+            seen_counts[dedup_key] = occ + 1
             events.append(
                 _event(
-                    deal_date=d,
+                    deal_date=row_date,
                     symbol=symbol,
                     client_name=client,
                     quantity=quantity,
@@ -112,6 +161,7 @@ def parse_bulk_block_deals(
                     security_name=security_name,
                     remarks=remarks,
                     raw_buy_sell=buy_sell_raw,
+                    occurrence=occ,
                 )
             )
 
@@ -129,13 +179,22 @@ def _event(
     security_name: str,
     remarks: str,
     raw_buy_sell: str,
+    occurrence: int = 0,
 ) -> dict[str, Any]:
     import uuid
     from datetime import UTC, datetime
 
     now = datetime.now(UTC)
-    event_id = str(uuid.uuid4())
-    entity_id = f"{symbol}:{deal_type}:{transaction_type}:{deal_date.strftime('%Y%m%d')}"
+    sym_u = symbol.upper()
+    dt_u = deal_type.upper()
+    tx_u = transaction_type.upper()
+    deal_sig = (
+        f"{sym_u}|{deal_date.isoformat()}|{dt_u}|{tx_u}|"
+        f"{client_name}|{int(quantity)}|{float(avg_price):.4f}|{occurrence}"
+    )
+    deal_id = hashlib.sha256(deal_sig.encode("utf-8")).hexdigest()[:16]
+    event_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"nse.bulk_block_deals:{deal_sig}"))
+    entity_id = f"{sym_u}:{dt_u}:{tx_u}:{deal_date.strftime('%Y%m%d')}:{deal_id}"
     return {
         "event_id": event_id,
         "event_time": now,
@@ -143,13 +202,14 @@ def _event(
         "source": "nse.bulk_block_deals",
         "schema_version": "1.0.0",
         "entity_id": entity_id,
+        "deal_id": deal_id,
         "deal_date": deal_date,
-        "symbol": symbol.upper(),
+        "symbol": sym_u,
         "client_name": client_name,
         "quantity": int(quantity),
         "avg_price": float(avg_price),
-        "deal_type": deal_type.upper(),
-        "transaction_type": transaction_type.upper(),
+        "deal_type": dt_u,
+        "transaction_type": tx_u,
         "exchange": "NSE",
         "security_name": security_name,
         "remarks": remarks,

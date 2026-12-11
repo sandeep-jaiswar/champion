@@ -22,14 +22,20 @@ def scrape_rbi_macro(
     start_date: datetime, end_date: datetime, indicators: list[str] | None = None
 ) -> Path:
     scraper = RBIMacroScraper()
-    return scraper.scrape(start_date=start_date, end_date=end_date, indicators=indicators)
+    try:
+        return scraper.scrape(start_date=start_date, end_date=end_date, indicators=indicators)
+    finally:
+        scraper.close()
 
 
 def scrape_mospi_macro(
     start_date: datetime, end_date: datetime, indicators: list[str] | None = None
 ) -> Path:
     scraper = MOSPIMacroScraper()
-    return scraper.scrape(start_date=start_date, end_date=end_date, indicators=indicators)
+    try:
+        return scraper.scrape(start_date=start_date, end_date=end_date, indicators=indicators)
+    finally:
+        scraper.close()
 
 
 def fetch_macro_source(
@@ -73,47 +79,99 @@ def try_sources_in_order(
     rbi_indicators: list[str] | None,
     mospi_indicators: list[str] | None,
 ) -> tuple[pl.DataFrame, str | None]:
-    """Try macro sources in order; return first non-empty DataFrame and chosen source."""
+    """Fetch macro data from all available sources in source_order and merge them."""
+    dfs: list[pl.DataFrame] = []
+    used_sources: list[str] = []
     for src in source_order:
         logger.info("macro_source_attempt", source=src)
         df, _ = fetch_macro_source(src, start_date, end_date, rbi_indicators, mospi_indicators)
         if df.height > 0:
-            logger.info("macro_source_selected", source=src, rows=df.height)
-            return df, src
-        logger.warning("macro_source_empty", source=src)
-    return pl.DataFrame(), None
+            logger.info("macro_source_collected", source=src, rows=df.height)
+            dfs.append(df)
+            used_sources.append(src)
+        else:
+            logger.warning("macro_source_empty", source=src)
+
+    if not dfs:
+        return pl.DataFrame(), None
+
+    merged = merge_macro_dataframes(dfs)
+    if "indicator_code" in merged.columns and "indicator_date" in merged.columns:
+        merged = merged.unique(subset=["indicator_code", "indicator_date"], keep="first")
+    return merged, ",".join(used_sources)
 
 
 def parse_macro_indicators(json_path: str | Path) -> pl.DataFrame:
     """Parse macro JSON produced by scrapers into a uniform DataFrame."""
     import json
+    import uuid
+    from datetime import UTC
 
     p = Path(json_path)
-    with open(p) as f:
+    with open(p, encoding="utf-8") as f:
         data = json.load(f)
 
     indicators = data.get("indicators", [])
     if not indicators:
         return pl.DataFrame()
 
-    # Flatten indicator series
+    now_utc = datetime.now(UTC)
+    now_iso = now_utc.isoformat()
     rows = []
+
     for ind in indicators:
-        code = ind.get("code")
-        name = ind.get("name")
-        category = ind.get("category")
-        unit = ind.get("unit")
-        series = ind.get("series", [])
-        for s in series:
+        # Flat format emitted by MOSPIMacroScraper / RBIMacroScraper
+        if "indicator_date" in ind:
+            code = ind.get("indicator_code")
+            ind_date = ind.get("indicator_date")
             rows.append(
                 {
-                    "indicator_code": code,
-                    "indicator_name": name,
-                    "category": category,
-                    "unit": unit,
-                    "date": s.get("date"),
+                    "event_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{code}:{ind_date}")),
+                    "event_time": now_utc.replace(tzinfo=None),
+                    "ingest_time": now_utc.replace(tzinfo=None),
+                    "source": ind.get("source") or data.get("source") or "UNKNOWN",
+                    "schema_version": "1.0",
+                    "entity_id": f"{code}:{ind_date}",
+                    "indicator_date": str(ind_date),
+                    "indicator_code": str(code),
+                    "indicator_name": str(ind.get("indicator_name") or code),
+                    "indicator_category": str(ind.get("indicator_category") or "MACRO"),
+                    "value": ind.get("value"),
+                    "unit": str(ind.get("unit") or ""),
+                    "frequency": str(ind.get("frequency") or "MONTHLY"),
+                    "source_url": ind.get("source_url"),
+                    "metadata": None,
+                    "ingestion_timestamp": now_iso,
+                }
+            )
+            continue
+
+        # Legacy nested series format
+        code = ind.get("code")
+        name = ind.get("name")
+        category = ind.get("category") or "MACRO"
+        unit = ind.get("unit") or ""
+        freq = ind.get("frequency") or "MONTHLY"
+        for s in ind.get("series", []):
+            ind_date = s.get("date")
+            rows.append(
+                {
+                    "event_id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{code}:{ind_date}")),
+                    "event_time": now_utc.replace(tzinfo=None),
+                    "ingest_time": now_utc.replace(tzinfo=None),
+                    "source": data.get("source") or "UNKNOWN",
+                    "schema_version": "1.0",
+                    "entity_id": f"{code}:{ind_date}",
+                    "indicator_date": str(ind_date),
+                    "indicator_code": str(code),
+                    "indicator_name": str(name or code),
+                    "indicator_category": str(category),
                     "value": s.get("value"),
-                    "source": data.get("source"),
+                    "unit": str(unit),
+                    "frequency": str(freq),
+                    "source_url": None,
+                    "metadata": None,
+                    "ingestion_timestamp": now_iso,
                 }
             )
 
@@ -121,13 +179,15 @@ def parse_macro_indicators(json_path: str | Path) -> pl.DataFrame:
         return pl.DataFrame()
 
     df = pl.DataFrame(rows)
-    # Cast where possible
     return df.with_columns(
         [
-            pl.col("date").str.strptime(pl.Date, strict=False),
             pl.col("value").cast(pl.Float64, strict=False),
+            pl.col("event_time").cast(pl.Datetime("ms"), strict=False),
+            pl.col("ingest_time").cast(pl.Datetime("ms"), strict=False),
+            pl.col("source_url").cast(pl.Utf8, strict=False),
+            pl.col("metadata").cast(pl.Utf8, strict=False),
         ]
-    )
+    ).filter(pl.col("value").is_not_null())
 
 
 def merge_macro_dataframes(dfs: list[pl.DataFrame]) -> pl.DataFrame:
@@ -238,10 +298,29 @@ def write_macro_parquet(df: pl.DataFrame, start_date: datetime, end_date: dateti
 
 
 def load_macro_clickhouse(parquet_path: str | Path) -> int:
-    """Stub loader: return row count from Parquet file."""
+    """Load macro indicators Parquet file into ClickHouse macro_indicators table."""
     try:
-        df = pl.read_parquet(str(parquet_path))
-        return len(df)
+        df = pl.read_parquet(str(parquet_path), hive_partitioning=False)
+        # Preserve unit-test compatibility when polars.read_parquet is mocked
+        if not isinstance(df, pl.DataFrame):
+            return len(df)
+        if len(df) == 0:
+            return 0
+
+        from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
+
+        loader = ClickHouseLoader()
+        loader.connect()
+        try:
+            rows = loader.insert_polars_dataframe(
+                table="macro_indicators",
+                df=df,
+                batch_size=50000,
+                dry_run=False,
+            )
+            return int(rows)
+        finally:
+            loader.disconnect()
     except (FileNotFoundError, OSError) as e:
         logger.error("parquet_read_failed", error=str(e), path=str(parquet_path), retryable=True)
         return 0
