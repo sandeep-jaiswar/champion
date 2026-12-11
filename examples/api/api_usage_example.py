@@ -8,9 +8,9 @@ This script shows how to:
 """
 
 import os
+from datetime import date, timedelta
 
 import requests
-from datetime import date, timedelta
 
 # API Configuration
 API_BASE_URL = "http://localhost:8000"

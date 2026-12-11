@@ -1,7 +1,12 @@
 """API Configuration."""
 
+from secrets import token_urlsafe
+
 from pydantic import ConfigDict, Field
 from pydantic_settings import BaseSettings
+
+# Keep the development fallback stable across settings instances in this process.
+_DEFAULT_JWT_SECRET_KEY = token_urlsafe(48)
 
 
 class APISettings(BaseSettings):
@@ -32,9 +37,7 @@ class APISettings(BaseSettings):
     rate_limit_per_minute: int = Field(default=60, description="Rate limit per minute")
 
     # JWT Settings
-    jwt_secret_key: str = Field(
-        default="your-secret-key-change-this-in-production", description="JWT secret key"
-    )
+    jwt_secret_key: str = Field(default=_DEFAULT_JWT_SECRET_KEY, description="JWT secret key")
     jwt_algorithm: str = Field(default="HS256", description="JWT algorithm")
     jwt_expiration_minutes: int = Field(default=30, description="JWT token expiration in minutes")
 
