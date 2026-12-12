@@ -107,7 +107,7 @@ services:
       CHAMPION_REDIS_HOST: redis
       CHAMPION_REDIS_PORT: 6379
       # JWT Config
-      CHAMPION_JWT_SECRET_KEY: dev-secret-key-change-in-production
+      CHAMPION_JWT_SECRET_KEY: ${CHAMPION_JWT_SECRET_KEY:?Set CHAMPION_JWT_SECRET_KEY in .env (e.g. openssl rand -base64 32)}
       CHAMPION_JWT_EXPIRATION_MINUTES: 60
     depends_on:
       clickhouse:

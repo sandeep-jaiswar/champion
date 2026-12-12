@@ -7,8 +7,10 @@ This script shows how to:
 4. Query corporate actions
 """
 
-import requests
+import os
 from datetime import date, timedelta
+
+import requests
 
 # API Configuration
 API_BASE_URL = "http://localhost:8000"
@@ -16,7 +18,7 @@ API_PREFIX = "/api/v1"
 
 # Demo credentials
 USERNAME = "demo"
-PASSWORD = "demo123"
+PASSWORD = os.environ.get("DEMO_PASSWORD", "")
 
 
 def get_auth_token():

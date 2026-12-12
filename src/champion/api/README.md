@@ -53,7 +53,7 @@ Most endpoints require authentication. Get a JWT token:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/auth/token" \
   -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=demo&password=demo123"
+  -d "username=demo&password=<your DEMO_PASSWORD>"
 ```
 
 Use the token in subsequent requests:
@@ -66,7 +66,7 @@ curl -H "Authorization: Bearer YOUR_TOKEN_HERE" \
 Demo credentials:
 
 - Username: `demo`
-- Password: `demo123`
+- Password: the `DEMO_PASSWORD` you set (or the one printed on first run)
 
 ## API Endpoints
 
@@ -124,29 +124,32 @@ GET /api/v1/indices/NIFTY50/changes
 
 ## Configuration
 
-Configure the API using environment variables with the `CHAMPION_API_` prefix:
+Configure the API using environment variables with the `CHAMPION_` prefix:
 
 ```bash
 # Server
-export CHAMPION_API_HOST=0.0.0.0
-export CHAMPION_API_PORT=8000
+export CHAMPION_HOST=0.0.0.0
+export CHAMPION_PORT=8000
 
 # Database
-export CHAMPION_API_CLICKHOUSE_HOST=localhost
-export CHAMPION_API_CLICKHOUSE_PORT=8123
+export CHAMPION_CLICKHOUSE_HOST=localhost
+export CHAMPION_CLICKHOUSE_PORT=8123
 
 # Redis
-export CHAMPION_API_REDIS_HOST=localhost
-export CHAMPION_API_REDIS_PORT=6379
-export CHAMPION_API_CACHE_TTL=300
+export CHAMPION_REDIS_HOST=localhost
+export CHAMPION_REDIS_PORT=6379
+export CHAMPION_CACHE_TTL=300
 
 # Security
-export CHAMPION_API_JWT_SECRET_KEY=your-secret-key
-export CHAMPION_API_RATE_LIMIT_PER_MINUTE=60
+export CHAMPION_JWT_SECRET_KEY="$(openssl rand -base64 32)"
+export CHAMPION_RATE_LIMIT_PER_MINUTE=60
 
 # CORS
-export CHAMPION_API_CORS_ORIGINS='["http://localhost:3000"]'
+export CHAMPION_CORS_ORIGINS='["http://localhost:3000"]'
 ```
+
+Set the same persistent JWT signing key for every API worker in a deployment.
+Without a configured key, each process generates its own key at startup.
 
 ## Pagination
 

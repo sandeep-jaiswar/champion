@@ -51,7 +51,7 @@ poetry run pytest tests/integration/test_e2e_pipeline.py -v
 # Test rate limiting (6th request should fail)
 for i in {1..6}; do
   curl -X POST http://localhost:8000/api/v1/auth/token \
-    -d "username=demo&password=demo123"
+    -d "username=demo&password=<your DEMO_PASSWORD>"
   sleep 0.5
 done
 
