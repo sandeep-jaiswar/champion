@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#undef min
+#undef max
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>

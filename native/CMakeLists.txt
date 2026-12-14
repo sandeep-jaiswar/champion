@@ -36,7 +36,7 @@ target_include_directories(champion_trading_lab PRIVATE ${imgui_SOURCE_DIR} ${im
 target_link_libraries(champion_trading_lab PRIVATE implot imgui glfw OpenGL32 Winhttp)
 
 if(MSVC)
-    target_compile_options(champion_trading_lab PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(champion_trading_lab PRIVATE /W4 /permissive- /utf-8 /EHsc)
 else()
     target_compile_options(champion_trading_lab PRIVATE -Wall -Wextra -Wpedantic)
 endif()

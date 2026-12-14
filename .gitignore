@@ -87,3 +87,5 @@ Thumbs.db
 /tmp/
 *.tmp
 *.backup
+# Native build outputs
+native/build/
