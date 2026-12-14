@@ -146,9 +146,9 @@ def _compute_adjustment(
     if split_ratio and split_ratio["old_shares"] > 0:
         factor *= split_ratio["new_shares"] / split_ratio["old_shares"]
     if bonus_ratio and bonus_ratio["existing_shares"] > 0:
-        factor *= (
-            bonus_ratio["existing_shares"] + bonus_ratio["new_shares"]
-        ) / bonus_ratio["existing_shares"]
+        factor *= (bonus_ratio["existing_shares"] + bonus_ratio["new_shares"]) / bonus_ratio[
+            "existing_shares"
+        ]
     return float(factor)
 
 
@@ -176,7 +176,9 @@ def scrape_ca_task(
     Returns:
         Path to corporate actions reference directory containing JSON files.
     """
-    base_dir = Path(output_base_path) if output_base_path else Path(config.storage.data_dir) / "lake"
+    base_dir = (
+        Path(output_base_path) if output_base_path else Path(config.storage.data_dir) / "lake"
+    )
     ca_dir = base_dir / "reference" / "corporate_actions"
     ca_dir.mkdir(parents=True, exist_ok=True)
 
@@ -283,7 +285,9 @@ def parse_ca_task(
                 continue
 
             series = str(item.get("series") or item.get("SERIES") or "").strip()
-            subject = str(item.get("subject") or item.get("PURPOSE") or item.get("purpose") or "").strip()
+            subject = str(
+                item.get("subject") or item.get("PURPOSE") or item.get("purpose") or ""
+            ).strip()
             isin = str(item.get("isin") or item.get("ISIN") or "").strip()
             dedup_key = (symbol, parsed_ex.isoformat(), series, subject, isin)
             if dedup_key in seen:
@@ -294,14 +298,26 @@ def parse_ca_task(
                 "SYMBOL": symbol,
                 "COMPANY": item.get("comp") or item.get("company") or item.get("COMPANY"),
                 "SERIES": series or None,
-                "FACE VALUE": item.get("faceVal") or item.get("FACE VALUE") or item.get("face_value"),
+                "FACE VALUE": item.get("faceVal")
+                or item.get("FACE VALUE")
+                or item.get("face_value"),
                 "PURPOSE": subject or None,
                 "EX-DATE": parsed_ex.isoformat(),
-                "RECORD DATE": item.get("recDate") or item.get("RECORD DATE") or item.get("record_date"),
-                "BC START DATE": item.get("bcStartDate") or item.get("BC START DATE") or item.get("bc_start_date"),
-                "BC END DATE": item.get("bcEndDate") or item.get("BC END DATE") or item.get("bc_end_date"),
-                "ND START DATE": item.get("ndStartDate") or item.get("ND START DATE") or item.get("nd_start_date"),
-                "ND END DATE": item.get("ndEndDate") or item.get("ND END DATE") or item.get("nd_end_date"),
+                "RECORD DATE": item.get("recDate")
+                or item.get("RECORD DATE")
+                or item.get("record_date"),
+                "BC START DATE": item.get("bcStartDate")
+                or item.get("BC START DATE")
+                or item.get("bc_start_date"),
+                "BC END DATE": item.get("bcEndDate")
+                or item.get("BC END DATE")
+                or item.get("bc_end_date"),
+                "ND START DATE": item.get("ndStartDate")
+                or item.get("ND START DATE")
+                or item.get("nd_start_date"),
+                "ND END DATE": item.get("ndEndDate")
+                or item.get("ND END DATE")
+                or item.get("nd_end_date"),
                 "ACTUAL PAYMENT DATE": (
                     item.get("caBroadcastDate")
                     or item.get("ACTUAL PAYMENT DATE")
@@ -348,7 +364,9 @@ def write_ca_parquet_task(parse_result: dict[str, Any], output_base_path: str | 
         logger.warning("no_corporate_actions_to_write")
         return ""
 
-    raw_base = Path(output_base_path) if output_base_path else Path(config.storage.data_dir) / "lake"
+    raw_base = (
+        Path(output_base_path) if output_base_path else Path(config.storage.data_dir) / "lake"
+    )
     output_base = raw_base if raw_base.name == "lake" else raw_base / "lake"
     output_dir = output_base / "reference" / "corporate_actions"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -392,15 +410,23 @@ def write_ca_parquet_task(parse_result: dict[str, Any], output_base_path: str | 
 
         action_type = ev.get("action_type") or _parse_action_type(purpose)
         p_lower = (purpose or "").lower()
-        split_ratio = _parse_split_ratio(purpose) if (
-            action_type == "SPLIT" or any(re.search(pat, p_lower) for pat in _ACTION_TYPE_PATTERNS["SPLIT"])
-        ) else None
-        bonus_ratio = _parse_bonus_ratio(purpose) if (
-            action_type == "BONUS" or any(re.search(pat, p_lower) for pat in _ACTION_TYPE_PATTERNS["BONUS"])
-        ) else None
-        dividend_amount = (
-            _parse_dividend_amount(purpose) if action_type == "DIVIDEND" else None
+        split_ratio = (
+            _parse_split_ratio(purpose)
+            if (
+                action_type == "SPLIT"
+                or any(re.search(pat, p_lower) for pat in _ACTION_TYPE_PATTERNS["SPLIT"])
+            )
+            else None
         )
+        bonus_ratio = (
+            _parse_bonus_ratio(purpose)
+            if (
+                action_type == "BONUS"
+                or any(re.search(pat, p_lower) for pat in _ACTION_TYPE_PATTERNS["BONUS"])
+            )
+            else None
+        )
+        dividend_amount = _parse_dividend_amount(purpose) if action_type == "DIVIDEND" else None
         adjustment_factor = (
             float(ev["adjustment_factor"])
             if ev.get("adjustment_factor") is not None

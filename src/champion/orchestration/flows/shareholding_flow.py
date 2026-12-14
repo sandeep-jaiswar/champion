@@ -291,7 +291,10 @@ def write_nse_shareholding_parquet_task(
     for (yr, qtr), part_df in with_pq.group_by(["_year", "_quarter"], maintain_order=True):
         out_dir = base / "reference" / "shareholding_pattern" / f"year={yr}" / f"quarter={qtr}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_file = out_dir / f"nse_shareholding_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.parquet"
+        out_file = (
+            out_dir
+            / f"nse_shareholding_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.parquet"
+        )
         clean_df = part_df.drop(["_year", "_quarter"])
         clean_df.write_parquet(out_file, compression="snappy")
         written.append(str(out_file))
@@ -368,7 +371,9 @@ def nse_shareholding_etl_flow(
     )
 
     mlflow.set_experiment("nse-shareholding-etl")
-    run_label = f"nse-shareholding-{symbol or 'all'}-{sd.strftime('%Y%m%d')}-{ed.strftime('%Y%m%d')}"
+    run_label = (
+        f"nse-shareholding-{symbol or 'all'}-{sd.strftime('%Y%m%d')}-{ed.strftime('%Y%m%d')}"
+    )
     with mlflow.start_run(run_name=run_label):
         mlflow.log_param("start_date", str(sd))
         mlflow.log_param("end_date", str(ed))

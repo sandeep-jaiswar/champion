@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -60,6 +60,7 @@ except Exception:  # pragma: no cover
             return func
 
         return _decorator
+
 
 from champion.config import config
 from champion.utils.logger import get_logger
@@ -113,7 +114,9 @@ class QuarterlyResultsScraper:
         }
 
     def _new_client(self, timeout: float = 30.0) -> httpx.Client:
-        return httpx.Client(timeout=timeout, headers=self._headers(), follow_redirects=True, http2=True)
+        return httpx.Client(
+            timeout=timeout, headers=self._headers(), follow_redirects=True, http2=True
+        )
 
     @staticmethod
     def _get_with_retries(
@@ -155,7 +158,9 @@ class QuarterlyResultsScraper:
             params: dict[str, Any] = {"index": "equities", "symbol": symbol, "period": period}
             if issuer:
                 params["issuer"] = issuer
-            r = self._get_with_retries(client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff)
+            r = self._get_with_retries(
+                client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff
+            )
             data = r.json()
             if isinstance(data, list):
                 for item in data:
@@ -174,7 +179,9 @@ class QuarterlyResultsScraper:
                 "to_date": chunk_end.strftime("%d-%m-%Y"),
                 "period": period,
             }
-            r = self._get_with_retries(client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff)
+            r = self._get_with_retries(
+                client, self.LEGACY_JSON_URL, params=params, retries=retries, backoff=backoff
+            )
             data = r.json()
             if isinstance(data, list):
                 for item in data:
@@ -211,7 +218,11 @@ class QuarterlyResultsScraper:
                 )
                 payload = r.json()
                 batch = payload.get("data", []) if isinstance(payload, dict) else []
-                total_count = int(payload.get("totalCount", len(batch))) if isinstance(payload, dict) else len(batch)
+                total_count = (
+                    int(payload.get("totalCount", len(batch)))
+                    if isinstance(payload, dict)
+                    else len(batch)
+                )
                 for item in batch:
                     # Exclude governance-only filings; keep Financials disclosures
                     ftype = str(item.get("type") or "")
@@ -268,9 +279,7 @@ class QuarterlyResultsScraper:
                 )
             if symbol or (to_dt is not None and to_dt >= _INTEGRATED_CUTOFF):
                 all_rows.extend(
-                    self._fetch_integrated_json(
-                        client, from_dt, to_dt, symbol, retries, backoff
-                    )
+                    self._fetch_integrated_json(client, from_dt, to_dt, symbol, retries, backoff)
                 )
 
         df = pd.DataFrame(all_rows)
@@ -333,10 +342,18 @@ class QuarterlyResultsScraper:
                 urls = self._candidate_urls_from_row(row)
                 for url in urls:
                     sym_val = str(row.get("symbol") or row.get("company_name") or "UNKNOWN").strip()
-                    safe_sym = "".join(c if (c.isalnum() or c in ("-", "_")) else "_" for c in sym_val)[:30]
-                    stmt_tag = "C" if str(row.get("statement_type") or "").upper().startswith("C") else "S"
+                    safe_sym = "".join(
+                        c if (c.isalnum() or c in ("-", "_")) else "_" for c in sym_val
+                    )[:30]
+                    stmt_tag = (
+                        "C" if str(row.get("statement_type") or "").upper().startswith("C") else "S"
+                    )
                     ped = row.get("period_end_date")
-                    ped_str = ped.strftime("%Y%m%d") if hasattr(ped, "strftime") else str(ped or "")[:10].replace("-", "")
+                    ped_str = (
+                        ped.strftime("%Y%m%d")
+                        if hasattr(ped, "strftime")
+                        else str(ped or "")[:10].replace("-", "")
+                    )
                     seq_val = str(row.get("seq_number") or idx)
                     base_name = Path(url).name or "filing.xml"
                     fn = out_path / f"{safe_sym}_{stmt_tag}_{ped_str}_{seq_val}_{base_name}"
@@ -377,7 +394,13 @@ class QuarterlyResultsScraper:
             return None
         ind_str = str(row.get("accounting_standard") or row.get("indAs") or "")
         ind_flag = "Y" if "ind" in ind_str.lower() and "non" not in ind_str.lower() else "N"
-        old_new = str(row.get("old_new_flag") or row.get("oldNewFlag") or row.get("api_format") or row.get("format") or "Old")
+        old_new = str(
+            row.get("old_new_flag")
+            or row.get("oldNewFlag")
+            or row.get("api_format")
+            or row.get("format")
+            or "Old"
+        )
         fmt = str(row.get("api_format") or row.get("format") or "Old")
         query = {
             "index": "equities",
@@ -388,7 +411,9 @@ class QuarterlyResultsScraper:
             "ind": ind_flag,
             "format": fmt,
         }
-        r = self._get_with_retries(client, self.LEGACY_RESULTS_DATA_URL, params=query, retries=3, backoff=0.5)
+        r = self._get_with_retries(
+            client, self.LEGACY_RESULTS_DATA_URL, params=query, retries=3, backoff=0.5
+        )
         data = r.json()
         return data if isinstance(data, dict) else None
 
@@ -415,15 +440,29 @@ class QuarterlyResultsScraper:
         _coalesce("cin", ["isin", "ISIN"])
         _coalesce("period_end_date", ["toDate", "PERIOD ENDED", "qe_Date"])
         _coalesce("period_type", ["period", "PERIOD", "type_Sub"])
-        _coalesce("statement_type_raw", ["consolidated", "CONSOLIDATED / NON-CONSOLIDATED", "CONSOLIDATED / STANDALONE"])
+        _coalesce(
+            "statement_type_raw",
+            ["consolidated", "CONSOLIDATED / NON-CONSOLIDATED", "CONSOLIDATED / STANDALONE"],
+        )
         _coalesce("audited_status", ["audited", "AUDITED / UNAUDITED"])
         _coalesce("cumulative_status", ["cumulative", "CUMULATIVE / NON-CUMULATIVE"])
         _coalesce("accounting_standard", ["indAs", "IND AS/ NON IND AS"])
         _coalesce("period_description", ["relatingTo", "RELATING TO"])
         _coalesce("xbrl_url", ["xbrl", "** XBRL", "XBRL"])
         _coalesce("ixbrl_url", ["ixbrl", "DETAILS"])
-        _coalesce("filing_date_raw", ["filingDate", "creation_Date", "revised_Date", "broadCastDate", "broadcast_Date"])
-        _coalesce("exchange_dissemination_raw", ["exchdisstime", "Exchange Dissemination Time", "EXCHANGE DISSEMINATION TIME", "creation_Date"])
+        _coalesce(
+            "filing_date_raw",
+            ["filingDate", "creation_Date", "revised_Date", "broadCastDate", "broadcast_Date"],
+        )
+        _coalesce(
+            "exchange_dissemination_raw",
+            [
+                "exchdisstime",
+                "Exchange Dissemination Time",
+                "EXCHANGE DISSEMINATION TIME",
+                "creation_Date",
+            ],
+        )
         _coalesce("exchange_received_raw", ["Exchange Received Time", "revised_Date"])
         _coalesce("time_taken", ["difference", "Time Taken", "TIME TAKEN", "diff"])
         _coalesce("seq_number", ["seqNumber", "seq_Id"])
@@ -435,9 +474,7 @@ class QuarterlyResultsScraper:
 
         # Normalize symbol strictly; only fallback if empty
         if "symbol" in pdf.columns:
-            pdf["symbol"] = (
-                pdf["symbol"].fillna("").astype(str).str.strip().str.upper()
-            )
+            pdf["symbol"] = pdf["symbol"].fillna("").astype(str).str.strip().str.upper()
             missing_sym = pdf["symbol"].isin(["", "NAN", "NONE"])
             if missing_sym.any() and "company_name" in pdf.columns:
                 fallback_sym = (
@@ -462,9 +499,7 @@ class QuarterlyResultsScraper:
             .str.strip()
             .str.lower()
             .map(
-                lambda s: "CONSOLIDATED"
-                if ("consolidat" in s and "non" not in s)
-                else "STANDALONE"
+                lambda s: "CONSOLIDATED" if ("consolidat" in s and "non" not in s) else "STANDALONE"
             )
         )
 
@@ -475,14 +510,10 @@ class QuarterlyResultsScraper:
             .astype(str)
             .str.strip()
             .str.upper()
-            .map(
-                lambda s: "ANNUAL"
-                if "ANNUAL" in s
-                else ("HALF" if "HALF" in s else "QUARTERLY")
-            )
+            .map(lambda s: "ANNUAL" if "ANNUAL" in s else ("HALF" if "HALF" in s else "QUARTERLY"))
         )
 
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         pdf["ingest_time"] = now_utc
         pdf["event_time"] = now_utc
         pdf["source"] = pdf.get("_api_source", pd.Series("NSE", index=pdf.index)).map(
@@ -611,7 +642,14 @@ def parse_quarterly_financials_task(
                 if value is not None and not (isinstance(value, float) and pd.isna(value)):
                     master_val = master_dict.get(key)
                     if (
-                        key in ("symbol", "statement_type", "period_end_date", "filing_date", "company_name")
+                        key
+                        in (
+                            "symbol",
+                            "statement_type",
+                            "period_end_date",
+                            "filing_date",
+                            "company_name",
+                        )
                         and master_val is not None
                         and not pd.isna(master_val)
                     ):
@@ -647,7 +685,10 @@ def write_quarterly_parquet_task(
     base = Path(output_base_path) if output_base_path else (config.storage.data_dir / "lake")
     out_dir = base / "reference" / "quarterly_financials" / f"year={end_date.year}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"quarterly_financials_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.parquet"
+    out_file = (
+        out_dir
+        / f"quarterly_financials_{start_date.strftime('%Y%m%d')}_{end_date.strftime('%Y%m%d')}.parquet"
+    )
 
     pldf = pl.DataFrame(merged_rows, infer_schema_length=len(merged_rows), strict=False)
     pldf.write_parquet(out_file, compression="snappy")

@@ -232,7 +232,9 @@ class BulkBlockDealsScraper(BaseScraper):
             f"&from={from_str}&to={to_str}&csv=true"
         )
 
-        self.logger.info("Scraping deals window", option_type=option_type, from_date=from_str, to_date=to_str)
+        self.logger.info(
+            "Scraping deals window", option_type=option_type, from_date=from_str, to_date=to_str
+        )
 
         try:
             session = self._get_session()
@@ -241,7 +243,12 @@ class BulkBlockDealsScraper(BaseScraper):
             csv_text = response.text
 
             if not csv_text or len(csv_text.strip()) == 0:
-                self.logger.info("Empty response from deals API", option_type=option_type, from_date=from_str, to_date=to_str)
+                self.logger.info(
+                    "Empty response from deals API",
+                    option_type=option_type,
+                    from_date=from_str,
+                    to_date=to_str,
+                )
                 df = pl.DataFrame()
             else:
                 df = pl.read_csv(
@@ -254,13 +261,19 @@ class BulkBlockDealsScraper(BaseScraper):
 
             if not dry_run and len(df) > 0:
                 df.write_csv(output_file)
-                self.logger.info("Deals saved", option_type=option_type, file=str(output_file), deals=len(df))
+                self.logger.info(
+                    "Deals saved", option_type=option_type, file=str(output_file), deals=len(df)
+                )
             elif len(df) == 0:
-                self.logger.info("No deals found", option_type=option_type, from_date=from_str, to_date=to_str)
+                self.logger.info(
+                    "No deals found", option_type=option_type, from_date=from_str, to_date=to_str
+                )
 
             return output_file
         except Exception as e:
-            self.logger.error("Failed to scrape deals window", option_type=option_type, error=str(e), url=url)
+            self.logger.error(
+                "Failed to scrape deals window", option_type=option_type, error=str(e), url=url
+            )
             raise RuntimeError(f"Failed to scrape {option_type}: {e}") from e
 
     def _scrape_bulk_deals(

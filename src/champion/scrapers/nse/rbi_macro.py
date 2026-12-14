@@ -218,7 +218,9 @@ class RBIMacroScraper(BaseScraper):
                 try:
                     if code in RBI_FRED_SERIES:
                         records.extend(
-                            self._fetch_fred_series(code, RBI_FRED_SERIES[code], start_date, end_date)
+                            self._fetch_fred_series(
+                                code, RBI_FRED_SERIES[code], start_date, end_date
+                            )
                         )
                     elif code in RBI_WB_SERIES:
                         records.extend(

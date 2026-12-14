@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -203,12 +203,18 @@ def _extract_contexts_and_units(
             continue
         ident = ctx.findtext(f"{_XBRLI_NS}entity/{_XBRLI_NS}identifier")
         period = ctx.find(f"{_XBRLI_NS}period")
-        pstart = _parse_iso_date(period.findtext(f"{_XBRLI_NS}startDate")) if period is not None else None
-        pend = _parse_iso_date(period.findtext(f"{_XBRLI_NS}endDate")) if period is not None else None
-        instant = _parse_iso_date(period.findtext(f"{_XBRLI_NS}instant")) if period is not None else None
-        has_dims = any(
-            el.tag.endswith(("explicitMember", "typedMember")) for el in ctx.iter()
+        pstart = (
+            _parse_iso_date(period.findtext(f"{_XBRLI_NS}startDate"))
+            if period is not None
+            else None
         )
+        pend = (
+            _parse_iso_date(period.findtext(f"{_XBRLI_NS}endDate")) if period is not None else None
+        )
+        instant = (
+            _parse_iso_date(period.findtext(f"{_XBRLI_NS}instant")) if period is not None else None
+        )
+        has_dims = any(el.tag.endswith(("explicitMember", "typedMember")) for el in ctx.iter())
         contexts[cid] = {
             "entity_identifier": ident.strip() if ident else None,
             "period_start": pstart,
@@ -226,8 +232,14 @@ def _extract_contexts_and_units(
         if measure:
             units[uid] = measure.strip().lower()
         elif unit.find(f"{_XBRLI_NS}divide") is not None:
-            num = unit.findtext(f"{_XBRLI_NS}divide/{_XBRLI_NS}unitNumerator/{_XBRLI_NS}measure") or ""
-            den = unit.findtext(f"{_XBRLI_NS}divide/{_XBRLI_NS}unitDenominator/{_XBRLI_NS}measure") or ""
+            num = (
+                unit.findtext(f"{_XBRLI_NS}divide/{_XBRLI_NS}unitNumerator/{_XBRLI_NS}measure")
+                or ""
+            )
+            den = (
+                unit.findtext(f"{_XBRLI_NS}divide/{_XBRLI_NS}unitDenominator/{_XBRLI_NS}measure")
+                or ""
+            )
             units[uid] = f"{num.strip().lower()}/{den.strip().lower()}"
         else:
             units[uid] = uid.lower()
@@ -294,7 +306,9 @@ def _select_primary_contexts(
     primary_inst = inst_candidates[0][0] if inst_candidates else None
     # Fallback for 2018-2019 NSE XMLs that omit <xbrli:context id="OneD"/"OneI"/"FourD">
     # declarations while referencing them directly in facts.
-    referenced_cids = {el.attrib.get("contextRef") for el in root.iter() if el.attrib.get("contextRef")}
+    referenced_cids = {
+        el.attrib.get("contextRef") for el in root.iter() if el.attrib.get("contextRef")
+    }
     if "OneD" not in contexts and "OneD" in referenced_cids:
         contexts["OneD"] = {
             "entity_identifier": None,
@@ -333,7 +347,7 @@ def parse_xbrl_bytes(content: bytes, source: str = "NSE") -> dict[str, Any]:
     contexts, units = _extract_contexts_and_units(root)
     period_end, primary_dur, ytd_dur, primary_inst = _select_primary_contexts(root, contexts)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     record: dict[str, Any] = {
         "event_id": str(uuid.uuid4()),
         "event_time": now,
@@ -395,8 +409,11 @@ def parse_xbrl_bytes(content: bytes, source: str = "NSE") -> dict[str, Any]:
 
         unit_text = units.get(unit_ref, str(unit_ref)).lower()
         is_monetary_inr = (
-            "iso4217:inr" in unit_text or unit_text == "inr"
-        ) and "/" not in unit_text and "share" not in unit_text and "pure" not in unit_text
+            ("iso4217:inr" in unit_text or unit_text == "inr")
+            and "/" not in unit_text
+            and "share" not in unit_text
+            and "pure" not in unit_text
+        )
 
         if is_monetary_inr and col_name not in _NON_SCALED_TAGS:
             scaled_val = raw_val / 1e7  # Standardize all INR values to Crores
@@ -433,7 +450,9 @@ def parse_xbrl_bytes(content: bytes, source: str = "NSE") -> dict[str, Any]:
         record["entity_id"] = record["symbol"]
 
     if "net_premium_income" in record:
-        metadata.setdefault("net_premium_income", str(round(float(record["net_premium_income"]), 4)))
+        metadata.setdefault(
+            "net_premium_income", str(round(float(record["net_premium_income"]), 4))
+        )
     if "interest_earned" in metadata:
         record.setdefault("revenue_from_operations", float(metadata["interest_earned"]))
 
@@ -485,11 +504,8 @@ def parse_nse_results_data(
                 fallback_zero = 0.0
         return fallback_zero
 
-    now = datetime.now(timezone.utc)
-    period_end = (
-        master_meta.get("period_end_date")
-        or _parse_iso_date(payload.get("periodEndDT"))
-    )
+    now = datetime.now(UTC)
+    period_end = master_meta.get("period_end_date") or _parse_iso_date(payload.get("periodEndDT"))
     stmt_type = _normalize_statement_type(
         master_meta.get("statement_type") or payload.get("conNonCon")
     )
@@ -508,11 +524,12 @@ def parse_nse_results_data(
         "period_end_date": period_end,
         "period_type": master_meta.get("period_type") or "QUARTERLY",
         "statement_type": stmt_type,
-        "filing_date": master_meta.get("filing_date") or _parse_iso_date(
-            str(payload.get("filingDate") or "").split(" ")[0]
-        ),
-        "audited_status": master_meta.get("audited_status") or _normalize_audited(payload.get("resType")),
-        "cumulative_status": master_meta.get("cumulative_status") or payload.get("cumlativeNonCumlative"),
+        "filing_date": master_meta.get("filing_date")
+        or _parse_iso_date(str(payload.get("filingDate") or "").split(" ")[0]),
+        "audited_status": master_meta.get("audited_status")
+        or _normalize_audited(payload.get("resType")),
+        "cumulative_status": master_meta.get("cumulative_status")
+        or payload.get("cumlativeNonCumlative"),
         "accounting_standard": master_meta.get("accounting_standard"),
         "period_description": master_meta.get("period_description") or payload.get("perType"),
         "revenue_from_operations": _lakh_to_cr("re_net_sale", "re_gro_inc", "re_int_earned"),
@@ -523,7 +540,9 @@ def parse_nse_results_data(
         "depreciation_depletion_and_amortisation_expense": _lakh_to_cr("re_depr_und_exp"),
         "finance_costs": _lakh_to_cr("re_int_new", "re_int_expd", "re_int"),
         "other_expenses": _lakh_to_cr("re_oth_exp", "re_oth_oper_exp"),
-        "profit_before_exceptional_items_and_tax": _lakh_to_cr("re_pro_aft_int_bef_excep", "re_pro_loss_bef_tax"),
+        "profit_before_exceptional_items_and_tax": _lakh_to_cr(
+            "re_pro_aft_int_bef_excep", "re_pro_loss_bef_tax"
+        ),
         "profit_before_tax": _lakh_to_cr("re_pro_loss_bef_tax", "re_pro_aft_int_bef_excep"),
         "current_tax": _lakh_to_cr("re_curr_tax"),
         "deferred_tax": _lakh_to_cr("re_deff_tax"),

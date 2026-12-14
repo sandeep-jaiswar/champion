@@ -108,7 +108,9 @@ def test_symbol_master_etl_flow_writes_parquet(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
 
-    monkeypatch.setattr("champion.orchestration.flows.symbol_master_flow.config.storage.data_dir", data_dir)
+    monkeypatch.setattr(
+        "champion.orchestration.flows.symbol_master_flow.config.storage.data_dir", data_dir
+    )
 
     with patch("champion.orchestration.flows.symbol_master_flow.SymbolMasterScraper") as mock_cls:
         mock_cls.return_value = Mock()
@@ -140,7 +142,9 @@ def test_quarterly_financials_etl_flow_writes_parquet(tmp_path: Path):
         ]
     )
 
-    with patch("champion.orchestration.flows.quarterly_financial_flow.QuarterlyResultsScraper") as mock_cls:
+    with patch(
+        "champion.orchestration.flows.quarterly_financial_flow.QuarterlyResultsScraper"
+    ) as mock_cls:
         scraper = Mock()
         scraper.get_master.return_value = norm_df
         scraper.normalize_master_dataframe.return_value = norm_df
@@ -227,7 +231,9 @@ def test_nse_shareholding_etl_flow_and_xbrl_parser(tmp_path: Path):
             }
         ]
     )
-    with patch("champion.scrapers.nse.nse_shareholding.NseShareholdingScraper.scrape", return_value=raw_df):
+    with patch(
+        "champion.scrapers.nse.nse_shareholding.NseShareholdingScraper.scrape", return_value=raw_df
+    ):
         result = nse_shareholding_etl_flow(
             start_date=date(2026, 7, 1),
             end_date=date(2026, 12, 7),
@@ -289,7 +295,9 @@ def test_corporate_actions_etl_flow_range_writes_validated_parquet(tmp_path: Pat
     """Verify corporate_actions_etl_flow parses NSE payloads across years and validates Parquet."""
     import json as _json
 
-    def fake_scrape_range(start_date, end_date, chunk_days=180, dry_run=False, output_dir=None, **kwargs):
+    def fake_scrape_range(
+        start_date, end_date, chunk_days=180, dry_run=False, output_dir=None, **kwargs
+    ):
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
         payload = [
@@ -342,7 +350,9 @@ def test_corporate_actions_etl_flow_range_writes_validated_parquet(tmp_path: Pat
         (out / "corporate_actions_chunk.json").write_text(_json.dumps(payload), encoding="utf-8")
         return payload
 
-    with patch("champion.orchestration.flows.corporate_actions_flow.CorporateActionsScraper") as mock_cls:
+    with patch(
+        "champion.orchestration.flows.corporate_actions_flow.CorporateActionsScraper"
+    ) as mock_cls:
         scraper = Mock()
         scraper.scrape_range.side_effect = fake_scrape_range
         mock_cls.return_value = scraper
@@ -356,8 +366,12 @@ def test_corporate_actions_etl_flow_range_writes_validated_parquet(tmp_path: Pat
 
     assert result["status"] == "completed"
     assert result["events_processed"] == 3
-    assert (tmp_path / "lake" / "reference" / "corporate_actions" / "year=2015" / "data.parquet").exists()
-    assert (tmp_path / "lake" / "reference" / "corporate_actions" / "year=2026" / "data.parquet").exists()
+    assert (
+        tmp_path / "lake" / "reference" / "corporate_actions" / "year=2015" / "data.parquet"
+    ).exists()
+    assert (
+        tmp_path / "lake" / "reference" / "corporate_actions" / "year=2026" / "data.parquet"
+    ).exists()
 
 
 def test_new_cli_commands_help_and_list_flows():

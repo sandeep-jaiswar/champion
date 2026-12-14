@@ -107,7 +107,10 @@ def write_mca_financials_parquet_task(
     base = Path(output_base_path) if output_base_path else (config.storage.data_dir / "lake")
     out_dir = base / "reference" / "mca_financials" / f"year={to_date.year}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"mca_financials_{from_date.strftime('%Y%m%d')}_{to_date.strftime('%Y%m%d')}.parquet"
+    out_file = (
+        out_dir
+        / f"mca_financials_{from_date.strftime('%Y%m%d')}_{to_date.strftime('%Y%m%d')}.parquet"
+    )
     df.write_parquet(out_file, compression="snappy")
     logger.info("mca_financials_parquet_written", path=str(out_file), rows=len(df))
     return str(out_file)

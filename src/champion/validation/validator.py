@@ -606,9 +606,7 @@ class ParquetValidator:
                     ).alias("deviation_pct"),
                 ]
             )
-            .filter(
-                pl.col("deviation_pct") > 10  # More than 10% deviation
-            )
+            .filter(pl.col("deviation_pct") > 10)  # More than 10% deviation
         )
 
         for row in violations.iter_rows(named=True):

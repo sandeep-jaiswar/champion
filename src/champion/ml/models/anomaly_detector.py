@@ -1,5 +1,7 @@
 """Anomaly detection models for market data analysis."""
 
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any
 

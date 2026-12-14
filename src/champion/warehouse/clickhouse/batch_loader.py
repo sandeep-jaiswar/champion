@@ -599,9 +599,7 @@ class ClickHouseLoader:
                     # Use dt.cast to convert properly without pandas overflow issues
                     try:
                         # Convert int milliseconds to timestamp in millisecond units
-                        df = df.with_columns(
-                            pl.from_epoch(pl.col(col), time_unit="ms").alias(col)
-                        )
+                        df = df.with_columns(pl.from_epoch(pl.col(col), time_unit="ms").alias(col))
                     except Exception as e:
                         logger.warning(f"Failed to convert {col} from int ms to timestamp: {e}")
 
@@ -631,7 +629,9 @@ class ClickHouseLoader:
                     # Parse string dates
                     try:
                         df = df.with_columns(
-                            pl.col(col).str.strptime(pl.Date, format="%Y-%m-%d", strict=False).alias(col)
+                            pl.col(col)
+                            .str.strptime(pl.Date, format="%Y-%m-%d", strict=False)
+                            .alias(col)
                         )
                     except (pl.ComputeError, ValueError) as e:
                         logger.warning(f"Failed to parse date column {col}: {e}")
@@ -733,7 +733,13 @@ class ClickHouseLoader:
             "raw_equity_ohlc": ["TckrSymb", "FinInstrmId", "TradDt", "event_time"],
             "normalized_equity_ohlc": ["TckrSymb", "FinInstrmId", "TradDt", "event_time"],
             "features_equity_indicators": ["symbol", "trade_date", "feature_timestamp"],
-            "quarterly_financials": ["symbol", "period_end_date", "statement_type", "ingest_time", "event_time"],
+            "quarterly_financials": [
+                "symbol",
+                "period_end_date",
+                "statement_type",
+                "ingest_time",
+                "event_time",
+            ],
             "corporate_actions": ["symbol", "ex_date", "ca_id", "event_time", "ingest_time"],
         }
 

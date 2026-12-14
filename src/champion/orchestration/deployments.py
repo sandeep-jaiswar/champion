@@ -225,11 +225,7 @@ def deploy_all_ingestion_flows(
 
     results: list[dict[str, Any]] = []
     for spec in INGESTION_FLOWS:
-        schedules = (
-            [CronSchedule(cron=spec.cron, timezone=spec.timezone)]
-            if spec.cron
-            else None
-        )
+        schedules = [CronSchedule(cron=spec.cron, timezone=spec.timezone)] if spec.cron else None
         deployment = Deployment.build_from_flow(
             flow=spec.flow,
             name=spec.deployment_name,

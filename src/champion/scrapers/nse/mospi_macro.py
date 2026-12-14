@@ -225,7 +225,9 @@ class MOSPIMacroScraper(BaseScraper):
                 try:
                     if code in MOSPI_FRED_SERIES:
                         records.extend(
-                            self._fetch_fred_series(code, MOSPI_FRED_SERIES[code], start_date, end_date)
+                            self._fetch_fred_series(
+                                code, MOSPI_FRED_SERIES[code], start_date, end_date
+                            )
                         )
                     elif code in MOSPI_WB_SERIES:
                         records.extend(

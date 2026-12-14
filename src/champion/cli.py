@@ -123,9 +123,8 @@ def etl_index(
     index_name: str = typer.Option(
         "NIFTY50", "--index", "-i", help="Index to process (e.g., NIFTY50)"
     ),
-    effective_date: str | None = typer.Option(
-        None, "--date", "-d", help="Effective date (YYYY-MM-DD)"
-    ),
+    effective_date: str
+    | None = typer.Option(None, "--date", "-d", help="Effective date (YYYY-MM-DD)"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
 ):
     """Run Index Constituent ETL flow.
@@ -160,7 +159,8 @@ def etl_macro(
     fail_on_empty: bool = typer.Option(
         False, help="Fail if no macro data retrieved from any source"
     ),
-    source_order: str | None = typer.Option(
+    source_order: str
+    | None = typer.Option(
         None,
         help="Comma-separated list of macro sources to try in order (e.g., MoSPI,RBI,DEA,NITI Aayog)",
     ),
@@ -296,16 +296,15 @@ def etl_bulk_deals(
 
 @etl_app.command("ohlc")
 def etl_ohlc(
-    trade_date: str | None = typer.Option(
+    trade_date: str
+    | None = typer.Option(
         None, "--date", "-d", help="Trade date (YYYY-MM-DD, default: previous business day)"
     ),
-    start_date: str | None = typer.Option(
-        None, "--start", help="Start date (YYYY-MM-DD) for range run"
-    ),
+    start_date: str
+    | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD) for range run"),
     end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD) for range run"),
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         True, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -381,18 +380,13 @@ def etl_ohlc(
 
 @etl_app.command("corporate-actions")
 def etl_corporate_actions(
-    effective_date: str | None = typer.Option(
-        None, "--date", "-d", help="Effective date (YYYY-MM-DD, default: today)"
-    ),
-    start_date: str | None = typer.Option(
-        None, "--start", help="Start date (YYYY-MM-DD) for range run"
-    ),
-    end_date: str | None = typer.Option(
-        None, "--end", help="End date (YYYY-MM-DD) for range run"
-    ),
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    effective_date: str
+    | None = typer.Option(None, "--date", "-d", help="Effective date (YYYY-MM-DD, default: today)"),
+    start_date: str
+    | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD) for range run"),
+    end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD) for range run"),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         True, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -454,9 +448,8 @@ def etl_corporate_actions(
 
 @etl_app.command("combined-equity")
 def etl_combined_equity(
-    trade_date: str | None = typer.Option(
-        None, "--date", "-d", help="Trade date (YYYY-MM-DD, default: today)"
-    ),
+    trade_date: str
+    | None = typer.Option(None, "--date", "-d", help="Trade date (YYYY-MM-DD, default: today)"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
 ):
     """Run combined equity ETL flow (NSE + BSE bhavcopy).
@@ -488,13 +481,11 @@ def etl_combined_equity(
 
 @etl_app.command("quarterly-financials")
 def etl_quarterly_financials(
-    start_date: str | None = typer.Option(
-        None, "--start", help="Start date (YYYY-MM-DD) for range run"
-    ),
+    start_date: str
+    | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD) for range run"),
     end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD) for range run"),
-    symbol: str | None = typer.Option(
-        None, "--symbol", "-s", help="Optional symbol to query (e.g., TCS)"
-    ),
+    symbol: str
+    | None = typer.Option(None, "--symbol", "-s", help="Optional symbol to query (e.g., TCS)"),
     issuer: str | None = typer.Option(None, help="Optional issuer name for symbol queries"),
     filter_audited: bool = typer.Option(
         False, help="Only download documents for rows where audited='Audited'"
@@ -553,9 +544,8 @@ def etl_quarterly_financials(
 
 @etl_app.command("symbol-master")
 def etl_symbol_master(
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         True, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -624,36 +614,28 @@ def etl_option_chain(
 
 @etl_app.command("shareholding")
 def etl_shareholding(
-    source: str = typer.Option(
-        "nse", "--source", help="Data source: nse (default) or bse"
-    ),
-    start_date: str | None = typer.Option(
-        None, "--start", help="Start date (YYYY-MM-DD, NSE only)"
-    ),
-    end_date: str | None = typer.Option(
-        None, "--end", help="End date (YYYY-MM-DD, NSE only)"
-    ),
-    symbol: str | None = typer.Option(
-        None, "--symbol", help="Single NSE symbol to query full history"
-    ),
+    source: str = typer.Option("nse", "--source", help="Data source: nse (default) or bse"),
+    start_date: str
+    | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD, NSE only)"),
+    end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD, NSE only)"),
+    symbol: str
+    | None = typer.Option(None, "--symbol", help="Single NSE symbol to query full history"),
     fetch_xbrl: bool = typer.Option(
         False, "--fetch-xbrl", help="Enrich NSE filings with XBRL FII/DII/MF breakdown"
     ),
-    max_xbrl: int | None = typer.Option(
+    max_xbrl: int
+    | None = typer.Option(
         None, "--max-xbrl", help="Optional limit on number of XBRL XMLs to download"
     ),
     scrip_codes: str = typer.Option(
         "500325", "--scrip-codes", "-c", help="Comma-separated BSE scrip codes (BSE only)"
     ),
-    symbols: str | None = typer.Option(
-        None, "--symbols", "-s", help="Comma-separated trading symbols"
-    ),
-    quarter_end_date: str | None = typer.Option(
-        None, "--date", "-d", help="Quarter end date (YYYY-MM-DD, BSE only)"
-    ),
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    symbols: str
+    | None = typer.Option(None, "--symbols", "-s", help="Comma-separated trading symbols"),
+    quarter_end_date: str
+    | None = typer.Option(None, "--date", "-d", help="Quarter end date (YYYY-MM-DD, BSE only)"),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         True, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -674,7 +656,9 @@ def etl_shareholding(
 
             sd = validate_date_format(start_date) if start_date else None
             ed = validate_date_format(end_date) if end_date else None
-            xbrl_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+            xbrl_syms = (
+                [s.strip().upper() for s in symbols.split(",") if s.strip()] if symbols else None
+            )
             result = nse_shareholding_etl_flow(
                 start_date=sd,
                 end_date=ed,
@@ -725,14 +709,14 @@ def etl_mca_financials(
     scrip_codes: str = typer.Option(
         "500325", "--scrip-codes", "-c", help="Comma-separated BSE scrip codes"
     ),
-    symbols: str | None = typer.Option(
+    symbols: str
+    | None = typer.Option(
         None, "--symbols", "-s", help="Comma-separated trading symbols matching scrip codes"
     ),
     start_date: str | None = typer.Option(None, "--start", help="Start date (YYYY-MM-DD)"),
     end_date: str | None = typer.Option(None, "--end", help="End date (YYYY-MM-DD)"),
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         False, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -835,9 +819,8 @@ def etl_scrape(
 
 @warehouse_app.command("load-equity-list")
 def equity_list(
-    output_base_path: str | None = typer.Option(
-        None, "--output", help="Base output path (default: data/lake)"
-    ),
+    output_base_path: str
+    | None = typer.Option(None, "--output", help="Base output path (default: data/lake)"),
     load_to_clickhouse: bool = typer.Option(
         True, "--load/--no-load", help="Load results into ClickHouse"
     ),
@@ -948,9 +931,7 @@ def orchestrate_deploy(
     results = deploy_all_ingestion_flows(work_queue_name=work_queue, apply=not dry_run)
     for res in results:
         status = "applied" if res["applied"] else "built"
-        console.print(
-            f"[green]✓[/green] {res['flow_name']} -> {res['deployment_name']} ({status})"
-        )
+        console.print(f"[green]✓[/green] {res['flow_name']} -> {res['deployment_name']} ({status})")
 
 
 @validate_app.command("file")

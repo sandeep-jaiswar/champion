@@ -1,8 +1,8 @@
 """Unit tests for XBRL / NSE quarterly financial parsing and normalization."""
 
 from datetime import date
-import pandas as pd
 
+import pandas as pd
 from champion.orchestration.flows.quarterly_financial_flow import QuarterlyResultsScraper
 from champion.parsers.xbrl_parser import parse_nse_results_data, parse_xbrl_bytes
 

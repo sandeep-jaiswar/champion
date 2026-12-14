@@ -128,14 +128,18 @@ def parse_shareholding_xbrl_bytes(xml_bytes: bytes) -> dict[str, Any]:
 
     pledged_shares: int | None = None
     pledged_pct: float | None = None
-    for name in ("ShareholdingOfPromoterAndPromoterGroup_ContextI", "PromoterAndPromoterGroup_ContextI"):
+    for name in (
+        "ShareholdingOfPromoterAndPromoterGroup_ContextI",
+        "PromoterAndPromoterGroup_ContextI",
+    ):
         bucket = context_map.get(name)
         if bucket:
             if "NumberOfSharesPledgedOrOtherwiseEncumbered" in bucket:
                 pledged_shares = int(round(bucket["NumberOfSharesPledgedOrOtherwiseEncumbered"]))
             if "SharesPledgedOrOtherwiseEncumberedAsAPercentageOfTotalShares" in bucket:
                 pledged_pct = round(
-                    bucket["SharesPledgedOrOtherwiseEncumberedAsAPercentageOfTotalShares"] * 100.0, 4
+                    bucket["SharesPledgedOrOtherwiseEncumberedAsAPercentageOfTotalShares"] * 100.0,
+                    4,
                 )
             break
 
@@ -308,7 +312,11 @@ class NseShareholdingScraper(BaseScraper):
             filing_dt = _parse_nse_date(row.get("submissionDate"))
             company_name = str(row.get("name") or "").strip() or None
             isin_raw = row.get("isin")
-            isin = str(isin_raw).strip() if isin_raw and str(isin_raw).strip() not in ("", "-", "None") else None
+            isin = (
+                str(isin_raw).strip()
+                if isin_raw and str(isin_raw).strip() not in ("", "-", "None")
+                else None
+            )
             record_id = str(row.get("recordId") or "").strip()
             xbrl_raw = str(row.get("xbrl") or "").strip()
             xbrl_url = xbrl_raw if xbrl_raw.startswith("http") else None
@@ -391,7 +399,9 @@ class NseShareholdingScraper(BaseScraper):
         with self._new_client(timeout=20.0) as client:
             for rec in targets:
                 url = rec["metadata"]["xbrl_url"]
-                fname = f"{rec['symbol']}_{rec['quarter_end_date'].strftime('%Y%m%d')}_{Path(url).name}"
+                fname = (
+                    f"{rec['symbol']}_{rec['quarter_end_date'].strftime('%Y%m%d')}_{Path(url).name}"
+                )
                 local_xml = save_dir / fname
                 try:
                     if local_xml.exists() and local_xml.stat().st_size > 200:
@@ -407,6 +417,11 @@ class NseShareholdingScraper(BaseScraper):
                             rec[k] = v
                     enriched += 1
                 except Exception as e:
-                    logger.warning("shareholding_xbrl_enrich_failed", symbol=rec["symbol"], url=url, error=str(e))
+                    logger.warning(
+                        "shareholding_xbrl_enrich_failed",
+                        symbol=rec["symbol"],
+                        url=url,
+                        error=str(e),
+                    )
 
         return enriched

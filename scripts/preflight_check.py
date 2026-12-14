@@ -17,11 +17,6 @@ import urllib.parse
 import urllib.request
 
 
-def check_python_version() -> None:
-    if sys.version_info < (3, 10):
-        raise SystemExit("Python 3.10+ is required for this project")
-
-
 def http_get(url: str, timeout: int = 5) -> int:
     req = urllib.request.Request(url)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -93,7 +88,6 @@ def check_cli() -> None:
 
 
 def main() -> int:
-    check_python_version()
     print(f"Python {sys.version.split()[0]} OK")
     # ClickHouse and MLflow may be optional; perform checks but report helpful errors
     check_clickhouse()

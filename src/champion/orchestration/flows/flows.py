@@ -1066,7 +1066,7 @@ def nse_bhavcopy_etl_flow(
 
     # Start MLflow run
     mlflow.set_experiment("nse-bhavcopy-etl")
-    with mlflow.start_run(run_name=f"bhavcopy-etl-{trade_date}"):
+    with mlflow.start_run(run_name=f"bhavcopy-etl-{trade_date}", nested=True):
         try:
             # Log flow parameters
             mlflow.log_param("trade_date", str(trade_date))
@@ -1622,8 +1622,7 @@ def index_constituent_etl_flow(
             mlflow.log_metric("total_indices_processed", len(results))
 
             total_constituents: int = sum(
-                int(r.get("constituents", 0))
-                for r in results.values()  # type: ignore
+                int(r.get("constituents", 0)) for r in results.values()  # type: ignore
             )
             mlflow.log_metric("total_constituents", total_constituents)
 
@@ -1756,7 +1755,10 @@ def bhavcopy_backfill_flow(
             "total_rows_processed": total_rows,
             "duration_seconds": duration,
         }
-        logger.info("bhavcopy_backfill_flow_complete", **{k: v for k, v in summary.items() if k != "processed_dates"})
+        logger.info(
+            "bhavcopy_backfill_flow_complete",
+            **{k: v for k, v in summary.items() if k != "processed_dates"},
+        )
         return summary
 
 
