@@ -26,6 +26,9 @@
 #include <implot.h>
 #include <nlohmann/json.hpp>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
 using json = nlohmann::json;
 
 namespace {
@@ -226,6 +229,20 @@ void draw_screen(AppState& state) {
     }
 }
 
+void set_window_icon(GLFWwindow* window) {
+    const char* candidates[] = {"assets/champion-trading-lab.png", "native/build/assets/champion-trading-lab.png"};
+    int width = 0, height = 0, channels = 0;
+    unsigned char* pixels = nullptr;
+    for (const char* candidate : candidates) {
+        pixels = stbi_load(candidate, &width, &height, &channels, 4);
+        if (pixels) break;
+    }
+    if (!pixels) return;
+    GLFWimage icon{width, height, pixels};
+    glfwSetWindowIcon(window, 1, &icon);
+    stbi_image_free(pixels);
+}
+
 } // namespace
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -234,6 +251,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     GLFWwindow* window = glfwCreateWindow(1440, 900, "Champion Trading Lab", nullptr, nullptr);
     if (!window) { glfwTerminate(); return 1; }
+    set_window_icon(window);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
     IMGUI_CHECKVERSION();

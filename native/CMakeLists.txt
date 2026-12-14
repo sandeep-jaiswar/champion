@@ -11,7 +11,8 @@ FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TA
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.91.9b)
 FetchContent_Declare(implot GIT_REPOSITORY https://github.com/epezent/implot.git GIT_TAG v0.17)
 FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG v3.11.3)
-FetchContent_MakeAvailable(glfw imgui implot json)
+FetchContent_Declare(stb URL https://github.com/nothings/stb/archive/refs/heads/master.zip)
+FetchContent_MakeAvailable(glfw imgui implot json stb)
 
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -32,7 +33,7 @@ target_include_directories(implot PUBLIC ${implot_SOURCE_DIR} ${imgui_SOURCE_DIR
 target_link_libraries(implot PUBLIC imgui)
 
 add_executable(champion_trading_lab WIN32 src/main.cpp)
-target_include_directories(champion_trading_lab PRIVATE ${imgui_SOURCE_DIR} ${implot_SOURCE_DIR} ${json_SOURCE_DIR}/single_include)
+target_include_directories(champion_trading_lab PRIVATE ${imgui_SOURCE_DIR} ${implot_SOURCE_DIR} ${json_SOURCE_DIR}/single_include ${stb_SOURCE_DIR})
 target_link_libraries(champion_trading_lab PRIVATE implot imgui glfw OpenGL32 Winhttp)
 
 if(MSVC)
