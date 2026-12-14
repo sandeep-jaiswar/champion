@@ -178,6 +178,20 @@ void draw_ohlc(const std::vector<Bar>& bars) {
     if (bars.empty() || !ImPlot::BeginPlot("##ohlc", ImVec2(-1, 470))) return;
     ImPlot::SetupAxes("Date", "Price", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
     const double width = 0.65;
+    std::vector<double> x(bars.size());
+    std::vector<double> fast(bars.size());
+    std::vector<double> slow(bars.size());
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        x[i] = static_cast<double>(i);
+        const auto average = [&](std::size_t window) {
+            const std::size_t begin = i >= window ? i - window + 1 : 0;
+            double total = 0.0;
+            for (std::size_t j = begin; j <= i; ++j) total += bars[j].close;
+            return total / static_cast<double>(i - begin + 1);
+        };
+        fast[i] = average(9);
+        slow[i] = average(21);
+    }
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto& bar = bars[i];
         const ImVec2 high = ImPlot::PlotToPixels(static_cast<double>(i), bar.high);
@@ -189,7 +203,26 @@ void draw_ohlc(const std::vector<Bar>& bars) {
         draw->AddLine(high, low, tint, 1.0f);
         draw->AddRectFilled(ImVec2(std::min(open.x, close.x), std::min(open.y, close.y)), ImVec2(std::max(open.x, close.x), std::max(open.y, close.y)), tint);
     }
+    ImPlot::PlotLine("Fast MA", x.data(), fast.data(), static_cast<int>(fast.size()));
+    ImPlot::PlotLine("Slow MA", x.data(), slow.data(), static_cast<int>(slow.size()));
+    if (ImPlot::IsPlotHovered()) {
+        const double cursor = ImPlot::GetPlotMousePos().x;
+        const auto index = static_cast<std::size_t>(std::clamp(cursor, 0.0, static_cast<double>(bars.size() - 1)));
+        ImPlot::PlotInfLines("##crosshair", &cursor, 1);
+        ImGui::BeginTooltip();
+        ImGui::Text("%s", bars[index].date.c_str());
+        ImGui::Text("O %.2f  H %.2f  L %.2f  C %.2f", bars[index].open, bars[index].high, bars[index].low, bars[index].close);
+        ImGui::Text("Volume %.0f", bars[index].volume);
+        ImGui::EndTooltip();
+    }
     ImPlot::EndPlot();
+    if (ImPlot::BeginPlot("##volume", ImVec2(-1, 150))) {
+        ImPlot::SetupAxes("Date", "Volume", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
+        std::vector<double> volume(bars.size());
+        for (std::size_t i = 0; i < bars.size(); ++i) volume[i] = bars[i].volume;
+        ImPlot::PlotBars("Volume", x.data(), volume.data(), static_cast<int>(volume.size()), 0.7);
+        ImPlot::EndPlot();
+    }
 }
 
 void draw_status(AppState& state) {
