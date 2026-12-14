@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -206,7 +207,9 @@ QueryResult load_bars(std::string symbol) {
         for (std::string line; std::getline(lines, line);) {
             if (line.empty()) continue;
             const auto row = json::parse(line);
-            result.bars.push_back({row.value("TradDt", ""), row.value("OpnPric", 0.0), row.value("HghPric", 0.0), row.value("LwPric", 0.0), row.value("ClsPric", 0.0), row.value("TtlTradgVol", 0.0)});
+            const Bar bar{row.value("TradDt", ""), row.value("OpnPric", 0.0), row.value("HghPric", 0.0), row.value("LwPric", 0.0), row.value("ClsPric", 0.0), row.value("TtlTradgVol", 0.0)};
+            if (bar.date.empty() || !std::isfinite(bar.open) || !std::isfinite(bar.high) || !std::isfinite(bar.low) || !std::isfinite(bar.close) || !std::isfinite(bar.volume) || bar.open <= 0.0 || bar.high <= 0.0 || bar.low <= 0.0 || bar.close <= 0.0 || bar.high < bar.low || bar.volume < 0.0) continue;
+            result.bars.push_back(bar);
         }
         const auto database = sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion");
         const auto safe_symbol = sql_literal(symbol);
@@ -330,8 +333,8 @@ void draw_ohlc(const std::vector<Bar>& bars, int fast_window, int slow_window) {
 void draw_status(AppState& state) {
     const char* title = state.data_state == DataState::Loading ? "LOADING DATA" : state.data_state == DataState::NoData ? "NO DATA FOUND" : state.data_state == DataState::Maintenance ? "MAINTENANCE" : "DATA CONNECTION ERROR";
     const ImVec4 tint = state.data_state == DataState::NoData ? ImVec4(1.0f, 0.72f, 0.2f, 1.0f) : ImVec4(1.0f, 0.35f, 0.45f, 1.0f);
-    ImGui::SetCursorPos(ImVec2(310, 250));
-    ImGui::BeginChild("##state", ImVec2(760, 230), false);
+    ImGui::SetCursorPos(ImVec2(ImGui::GetContentRegionAvail().x * 0.08f, 120));
+    ImGui::BeginChild("##state", ImVec2(-1, 230), false);
     ImGui::TextColored(tint, "%s", title);
     ImGui::Spacing();
     ImGui::TextWrapped("%s", state.data_state == DataState::Loading ? "Querying ClickHouse..." : state.data_state == DataState::NoData ? "No real OHLC rows exist for this symbol and date range." : state.data_state == DataState::Maintenance ? "The workspace is disabled by the maintenance flag." : state.error_message.c_str());
@@ -454,7 +457,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::SetNextWindowSize(ImVec2(1280, 760), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(980, 620), ImVec2(FLT_MAX, FLT_MAX));
         ImGui::Begin("Champion Trading Lab", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
         ImGui::TextColored(ImVec4(0.2f, 0.7f, 1.0f, 1.0f), "CHAMPION");
         ImGui::SameLine(); ImGui::Text("TRADING LAB   |   READ ONLY   |   %s", state_name(state.data_state));
@@ -470,7 +474,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         }
         ImGui::EndChild();
         ImGui::SameLine();
-        ImGui::BeginChild("##content", ImVec2(0, 0), false);
+        ImGui::BeginChild("##content", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
         draw_screen(state);
         ImGui::EndChild();
         ImGui::End();
