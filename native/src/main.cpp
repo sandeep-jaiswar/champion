@@ -51,6 +51,12 @@ struct Trade {
     double return_pct{};
 };
 
+struct ResearchEvent {
+    std::string date;
+    std::string type;
+    std::string detail;
+};
+
 enum class DataState { Loading, Ready, NoData, Error, Maintenance };
 enum class Screen { Overview, Chart, Backtest, Trades, Research, Diagnostics };
 
@@ -58,6 +64,7 @@ struct QueryResult {
     bool ok{false};
     std::string error;
     std::vector<Bar> bars;
+    std::vector<ResearchEvent> events;
 };
 
 struct AppState {
@@ -66,6 +73,7 @@ struct AppState {
     std::string symbol{"RELIANCE"};
     std::string error_message;
     std::vector<Bar> bars;
+    std::vector<ResearchEvent> events;
     std::future<QueryResult> pending;
     std::uint64_t request_id{0};
     int fast{9};
@@ -200,6 +208,25 @@ QueryResult load_bars(std::string symbol) {
             const auto row = json::parse(line);
             result.bars.push_back({row.value("TradDt", ""), row.value("OpnPric", 0.0), row.value("HghPric", 0.0), row.value("LwPric", 0.0), row.value("ClsPric", 0.0), row.value("TtlTradgVol", 0.0)});
         }
+        const auto database = sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion");
+        const auto safe_symbol = sql_literal(symbol);
+        const auto corporate_sql = "SELECT ex_date, action_type, purpose FROM " + database + ".corporate_actions FINAL WHERE symbol = '" + safe_symbol + "' ORDER BY ex_date DESC LIMIT 100 FORMAT JSONEachRow";
+        std::istringstream corporate_lines(clickhouse_query(corporate_sql));
+        for (std::string line; std::getline(corporate_lines, line);) {
+            if (line.empty()) continue;
+            const auto row = json::parse(line);
+            result.events.push_back({row.value("ex_date", ""), row.value("action_type", "CORPORATE ACTION"), row.value("purpose", "")});
+        }
+        const auto deals_sql = "SELECT deal_date, deal_type, client_name, quantity, avg_price FROM " + database + ".bulk_block_deals FINAL WHERE symbol = '" + safe_symbol + "' ORDER BY deal_date DESC LIMIT 100 FORMAT JSONEachRow";
+        std::istringstream deal_lines(clickhouse_query(deals_sql));
+        for (std::string line; std::getline(deal_lines, line);) {
+            if (line.empty()) continue;
+            const auto row = json::parse(line);
+            const auto client = row.value("client_name", "");
+            const auto quantity = row.value("quantity", 0LL);
+            const auto price = row.value("avg_price", 0.0);
+            result.events.push_back({row.value("deal_date", ""), row.value("deal_type", "DEAL"), client + "  qty " + std::to_string(quantity) + "  avg " + std::to_string(price)});
+        }
         result.ok = true;
     } catch (const std::exception& error) {
         result.error = error.what();
@@ -234,6 +261,7 @@ void poll_request(AppState& state) {
     } else {
         state.data_state = DataState::Ready;
         state.bars = std::move(result.bars);
+        state.events = std::move(result.events);
     }
 }
 
@@ -359,6 +387,19 @@ void draw_screen(AppState& state) {
         ImGui::SeparatorText("RESEARCH");
         ImGui::Text("Date range: %s -> %s", state.bars.front().date.c_str(), state.bars.back().date.c_str());
         ImGui::Text("High %.2f | Low %.2f | Latest %.2f", std::max_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.high < b.high; })->high, std::min_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.low < b.low; })->low, state.bars.back().close);
+        ImGui::SeparatorText("CORPORATE ACTIONS AND DEALS");
+        if (state.events.empty()) {
+            ImGui::TextDisabled("No research events found for this symbol.");
+        } else if (ImGui::BeginTable("##research_events", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 260))) {
+            for (const char* header : {"Date", "Type", "Detail"}) { ImGui::TableNextColumn(); ImGui::TextUnformatted(header); }
+            for (const auto& event : state.events) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(event.date.c_str());
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(event.type.c_str());
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", event.detail.c_str());
+            }
+            ImGui::EndTable();
+        }
     }
     if (state.screen == Screen::Diagnostics) {
         ImGui::SeparatorText("READ-ONLY DATA DIAGNOSTICS");
