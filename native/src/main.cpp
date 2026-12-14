@@ -42,6 +42,14 @@ struct Bar {
     double volume{};
 };
 
+struct Trade {
+    std::string entry_date;
+    std::string exit_date;
+    double entry_price{};
+    double exit_price{};
+    double return_pct{};
+};
+
 enum class DataState { Loading, Ready, NoData, Error, Maintenance };
 enum class Screen { Overview, Chart, Backtest, Trades, Research };
 
@@ -62,6 +70,42 @@ struct AppState {
     int fast{9};
     int slow{21};
 };
+
+std::vector<Trade> crossover_trades(const std::vector<Bar>& bars, int fast_window, int slow_window) {
+    std::vector<Trade> trades;
+    if (bars.size() < 2 || fast_window >= slow_window) return trades;
+    bool in_position = false;
+    Trade open;
+    for (std::size_t i = 1; i < bars.size(); ++i) {
+        const auto average = [&](std::size_t window, std::size_t index) {
+            const std::size_t begin = index >= window ? index - window + 1 : 0;
+            double total = 0.0;
+            for (std::size_t j = begin; j <= index; ++j) total += bars[j].close;
+            return total / static_cast<double>(index - begin + 1);
+        };
+        const double fast_previous = average(static_cast<std::size_t>(fast_window), i - 1);
+        const double slow_previous = average(static_cast<std::size_t>(slow_window), i - 1);
+        const double fast_current = average(static_cast<std::size_t>(fast_window), i);
+        const double slow_current = average(static_cast<std::size_t>(slow_window), i);
+        if (!in_position && fast_previous <= slow_previous && fast_current > slow_current) {
+            open = {bars[i].date, {}, bars[i].close, 0.0, 0.0};
+            in_position = true;
+        } else if (in_position && fast_previous >= slow_previous && fast_current < slow_current) {
+            open.exit_date = bars[i].date;
+            open.exit_price = bars[i].close;
+            open.return_pct = open.exit_price / open.entry_price - 1.0;
+            trades.push_back(open);
+            in_position = false;
+        }
+    }
+    if (in_position) {
+        open.exit_date = bars.back().date;
+        open.exit_price = bars.back().close;
+        open.return_pct = open.exit_price / open.entry_price - 1.0;
+        trades.push_back(open);
+    }
+    return trades;
+}
 
 std::string endpoint() {
     if (const char* value = std::getenv("CHAMPION_CLICKHOUSE_URL")) return value;
@@ -174,7 +218,7 @@ const char* state_name(DataState state) {
     return "UNKNOWN";
 }
 
-void draw_ohlc(const std::vector<Bar>& bars) {
+void draw_ohlc(const std::vector<Bar>& bars, int fast_window, int slow_window) {
     if (bars.empty() || !ImPlot::BeginPlot("##ohlc", ImVec2(-1, 470))) return;
     ImPlot::SetupAxes("Date", "Price", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
     const double width = 0.65;
@@ -189,8 +233,8 @@ void draw_ohlc(const std::vector<Bar>& bars) {
             for (std::size_t j = begin; j <= i; ++j) total += bars[j].close;
             return total / static_cast<double>(i - begin + 1);
         };
-        fast[i] = average(9);
-        slow[i] = average(21);
+        fast[i] = average(static_cast<std::size_t>(fast_window));
+        slow[i] = average(static_cast<std::size_t>(slow_window));
     }
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto& bar = bars[i];
@@ -244,16 +288,42 @@ void draw_screen(AppState& state) {
         return;
     }
     ImGui::Text("%s  |  %zu real bars", state.symbol.c_str(), state.bars.size());
-    if (state.screen == Screen::Chart || state.screen == Screen::Overview || state.screen == Screen::Backtest) draw_ohlc(state.bars);
+    if (state.screen == Screen::Chart || state.screen == Screen::Overview || state.screen == Screen::Backtest) draw_ohlc(state.bars, state.fast, state.slow);
     if (state.screen == Screen::Backtest) {
         ImGui::SeparatorText("BACKTEST PARAMETERS");
         ImGui::SliderInt("Fast MA", &state.fast, 3, 30);
         ImGui::SliderInt("Slow MA", &state.slow, state.fast + 1, 80);
-        ImGui::Text("All values and signals are computed from the queried ClickHouse bars.");
+        const auto trades = crossover_trades(state.bars, state.fast, state.slow);
+        double compounded = 1.0;
+        for (const auto& trade : trades) compounded *= 1.0 + trade.return_pct;
+        ImGui::Text("Trades %zu | Net return %.2f%% | All values use queried bars", trades.size(), (compounded - 1.0) * 100.0);
+        if (ImPlot::BeginPlot("##equity", ImVec2(-1, 220))) {
+            std::vector<double> x, equity;
+            double value = 1.0;
+            for (std::size_t i = 0; i < state.bars.size(); ++i) {
+                x.push_back(static_cast<double>(i));
+                if (i > 0 && state.bars[i].close > state.bars[i - 1].close) value *= 1.0 + (state.bars[i].close / state.bars[i - 1].close - 1.0);
+                equity.push_back(value);
+            }
+            ImPlot::PlotLine("Equity", x.data(), equity.data(), static_cast<int>(equity.size()));
+            ImPlot::EndPlot();
+        }
     }
     if (state.screen == Screen::Trades) {
         ImGui::SeparatorText("TRADE SIGNALS");
-        ImGui::Text("Trade table will be linked to the strategy engine in Phase 2.");
+        const auto trades = crossover_trades(state.bars, state.fast, state.slow);
+        if (ImGui::BeginTable("##trades", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+            for (const char* header : {"Entry", "Exit", "Entry price", "Exit price", "Return"}) { ImGui::TableNextColumn(); ImGui::TextUnformatted(header); }
+            for (const auto& trade : trades) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.entry_date.c_str());
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.exit_date.c_str());
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.entry_price);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.exit_price);
+                ImGui::TableNextColumn(); ImGui::Text("%+.2f%%", trade.return_pct * 100.0);
+            }
+            ImGui::EndTable();
+        }
     }
     if (state.screen == Screen::Research) {
         ImGui::SeparatorText("RESEARCH");
