@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -51,7 +52,7 @@ struct Trade {
 };
 
 enum class DataState { Loading, Ready, NoData, Error, Maintenance };
-enum class Screen { Overview, Chart, Backtest, Trades, Research };
+enum class Screen { Overview, Chart, Backtest, Trades, Research, Diagnostics };
 
 struct QueryResult {
     bool ok{false};
@@ -69,7 +70,31 @@ struct AppState {
     std::uint64_t request_id{0};
     int fast{9};
     int slow{21};
+    std::string last_query_error;
 };
+
+bool maintenance_enabled() {
+    if (const char* value = std::getenv("CHAMPION_MAINTENANCE")) {
+        return std::string_view(value) == "1" || std::string_view(value) == "true";
+    }
+    return false;
+}
+
+std::string sql_identifier(const char* name, const char* fallback) {
+    const std::string value = std::getenv(name) ? std::getenv(name) : fallback;
+    if (value.empty() || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; })) return fallback;
+    return value;
+}
+
+std::string sql_literal(std::string value) {
+    std::string escaped;
+    escaped.reserve(value.size() + 4);
+    for (const char c : value) {
+        if (c == '\'') escaped += "''";
+        else escaped += c;
+    }
+    return escaped;
+}
 
 std::vector<Trade> crossover_trades(const std::vector<Bar>& bars, int fast_window, int slow_window) {
     std::vector<Trade> trades;
@@ -165,8 +190,8 @@ QueryResult load_bars(std::string symbol) {
     try {
         std::ostringstream sql;
         sql << "SELECT TradDt, OpnPric, HghPric, LwPric, ClsPric, TtlTradgVol "
-               "FROM champion.normalized_equity_ohlc FINAL WHERE TckrSymb = '"
-            << symbol << "' AND SctySrs IN ('EQ','BE') AND TradDt >= today() - INTERVAL 365 DAY "
+               "FROM " << sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion") << ".normalized_equity_ohlc FINAL WHERE TckrSymb = '"
+            << sql_literal(symbol) << "' AND SctySrs IN ('EQ','BE') AND TradDt >= today() - INTERVAL 365 DAY "
                "ORDER BY TradDt ASC FORMAT JSONEachRow";
         const auto body = clickhouse_query(sql.str());
         std::istringstream lines(body);
@@ -185,6 +210,11 @@ QueryResult load_bars(std::string symbol) {
 void request_symbol(AppState& state, std::string symbol) {
     if (symbol.empty()) return;
     state.symbol = std::move(symbol);
+    if (maintenance_enabled()) {
+        state.data_state = DataState::Maintenance;
+        state.bars.clear();
+        return;
+    }
     state.data_state = DataState::Loading;
     state.error_message.clear();
     ++state.request_id;
@@ -330,6 +360,15 @@ void draw_screen(AppState& state) {
         ImGui::Text("Date range: %s -> %s", state.bars.front().date.c_str(), state.bars.back().date.c_str());
         ImGui::Text("High %.2f | Low %.2f | Latest %.2f", std::max_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.high < b.high; })->high, std::min_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.low < b.low; })->low, state.bars.back().close);
     }
+    if (state.screen == Screen::Diagnostics) {
+        ImGui::SeparatorText("READ-ONLY DATA DIAGNOSTICS");
+        ImGui::Text("Endpoint: %s", endpoint().c_str());
+        ImGui::Text("Database: %s", sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion").c_str());
+        ImGui::Text("Table: normalized_equity_ohlc FINAL");
+        ImGui::Text("Rows loaded: %zu", state.bars.size());
+        ImGui::Text("Latest bar: %s", state.bars.back().date.c_str());
+        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.6f, 1.0f), "Database operations: SELECT only");
+    }
 }
 
 void set_window_icon(GLFWwindow* window) {
@@ -366,7 +405,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
     AppState state;
     request_symbol(state, state.symbol);
-    const char* labels[] = {"Overview", "Chart", "Backtest", "Trades", "Research"};
+    const char* labels[] = {"Overview", "Chart", "Backtest", "Trades", "Research", "Diagnostics"};
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         poll_request(state);
@@ -380,7 +419,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         ImGui::SameLine(); ImGui::Text("TRADING LAB   |   READ ONLY   |   %s", state_name(state.data_state));
         ImGui::Separator();
         ImGui::BeginChild("##nav", ImVec2(210, 0), false);
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 6; ++i) {
             const bool selected = static_cast<int>(state.screen) == i;
             if (ImGui::Selectable(labels[i], selected)) state.screen = static_cast<Screen>(i);
         }
