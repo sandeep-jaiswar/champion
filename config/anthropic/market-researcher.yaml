@@ -1,0 +1,87 @@
+# Champion-local profile inspired by Anthropic's financial-services
+# market-researcher managed-agent cookbook.
+#
+# This is configuration/documentation, not an executable deployment manifest.
+# The integration remains local and single-user by design.
+
+name: champion-market-researcher
+version: 1
+upstream:
+  repository: https://github.com/anthropics/financial-services
+  reference_workflow: market-researcher
+  license: Apache-2.0
+
+runtime:
+  mode: local-single-user
+  model: claude
+  working_directory: ./out/market-researcher
+  champion_research_base_url: http://127.0.0.1:8000/api/v2/research
+  max_parallel_workers: 3
+  max_tool_calls: 60
+  max_output_bytes: 200000
+  require_human_review: true
+
+workflow:
+  input:
+    required:
+      - sector_or_theme
+      - research_angle
+      - universe_boundary
+    optional:
+      - data_as_of
+      - requested_peer_count
+      - output_format
+  stages:
+    - id: scope
+      purpose: Confirm the research question, universe, as-of date, and output format.
+    - id: industry_overview
+      purpose: Build a sourced overview of market structure, drivers, growth, and changes.
+    - id: competitive_landscape
+      purpose: Identify relevant companies, positioning, and competitive dynamics.
+    - id: peer_comps
+      purpose: Retrieve comparable-company data with consistent definitions and outlier flags.
+    - id: ideas_shortlist
+      purpose: Surface three to five names that express the theme, with evidence and risks.
+    - id: note_draft
+      purpose: Assemble a cited research note and evidence register.
+    - id: human_review
+      purpose: Stop with PENDING_REVIEW until the user reviews the draft and sources.
+  handoffs:
+    allowed:
+      - from: industry_overview
+        to: competitive_landscape
+      - from: competitive_landscape
+        to: peer_comps
+      - from: peer_comps
+        to: ideas_shortlist
+      - from: ideas_shortlist
+        to: note_draft
+      - from: note_draft
+        to: human_review
+    format: typed-json-only
+    free_text_handoffs: false
+
+tools:
+  allowlist_file: ./tool-allowlist.yaml
+  instructions_file: ./market-researcher-instructions.md
+  deny_by_default: true
+  direct_database_access: false
+  arbitrary_url_fetch: false
+  source_data_writes: false
+  publication: false
+  trading_or_transaction_execution: false
+
+output:
+  primary_artifact: research-note.md
+  supporting_artifacts:
+    - evidence-register.json
+    - data-quality-summary.json
+  required_front_matter:
+    - title
+    - scope
+    - data_as_of
+    - generated_at
+    - lineage_refs
+    - limitations
+    - review_status
+  review_status: PENDING_REVIEW

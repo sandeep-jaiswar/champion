@@ -1013,6 +1013,7 @@ def nse_bhavcopy_etl_flow(
     clickhouse_database: str | None = None,
     metrics_port: int = 9090,
     start_metrics_server_flag: bool = True,
+    skip_existing: bool = True,
 ) -> dict:
     """Main ETL flow for NSE bhavcopy data pipeline.
 
@@ -1063,6 +1064,31 @@ def nse_bhavcopy_etl_flow(
         trade_date = today - timedelta(days=1)
 
     logger.info("starting_etl_flow", trade_date=str(trade_date))
+
+    # Do not re-ingest a trading day that is already in the warehouse.
+    if skip_existing and load_to_clickhouse:
+        try:
+            import clickhouse_connect
+
+            from champion.api.config import get_api_settings
+
+            st = get_api_settings()
+            ch = clickhouse_connect.get_client(
+                host=clickhouse_host or st.clickhouse_host,
+                port=clickhouse_port or st.clickhouse_port,
+                username=clickhouse_user or st.clickhouse_user,
+                password=clickhouse_password or st.clickhouse_password,
+                database=clickhouse_database or st.clickhouse_database,
+            )
+            existing = ch.query(
+                "SELECT count() FROM normalized_equity_ohlc WHERE TradDt = {d:Date}",
+                {"d": trade_date},
+            ).result_rows[0][0]
+            if existing > 0:
+                logger.info("bhavcopy_day_already_ingested", trade_date=str(trade_date), rows=existing)
+                return {"status": "skipped_existing", "trade_date": str(trade_date), "rows": existing}
+        except Exception as e:  # guard must never block ingestion
+            logger.warning("existing_day_check_failed", error=str(e))
 
     # Start MLflow run
     mlflow.set_experiment("nse-bhavcopy-etl")

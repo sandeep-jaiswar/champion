@@ -65,6 +65,47 @@ app.add_typer(orchestrate_app, name="orchestrate")
 app.add_typer(admin_app, name="admin")
 app.add_typer(api_app, name="api")
 
+research_app = typer.Typer(help="Governed read-only research tools")
+app.add_typer(research_app, name="research")
+
+
+@research_app.command("note")
+def research_note(
+    query: str = typer.Argument(..., help="Symbol, ISIN or company name (e.g. INFY)"),
+    peers: int = typer.Option(6, help="Number of peers to compare"),
+    out_dir: str = typer.Option("data/research/notes", help="Output directory"),
+):
+    """Generate a cited research note (Markdown + JSON evidence pack).
+
+    [bold]Example:[/bold]
+        champion research note INFY
+    """
+    import json
+    from pathlib import Path
+
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+    from champion.research.note import build_evidence_pack, render_markdown
+    from champion.research.repositories.clickhouse import ClickHouseResearchRepository
+
+    s = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=s.clickhouse_host, port=s.clickhouse_port, username=s.clickhouse_user,
+        password=s.clickhouse_password, database=s.clickhouse_database, settings={"readonly": 1},
+    )
+    try:
+        pack = build_evidence_pack(ClickHouseResearchRepository(client, database=s.clickhouse_database), query, peers)
+    except ValueError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(1) from e
+    stem = f"{pack['instrument']['symbol']}_{pack['snapshot']['as_of']}"
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{stem}.md").write_text(render_markdown(pack), encoding="utf-8")
+    (out / f"{stem}.json").write_text(json.dumps(pack, default=str, indent=2), encoding="utf-8")
+    typer.echo(f"Wrote {out / (stem + '.md')}")
+
 # Rich console for better output
 console = Console()
 logger = get_logger(__name__)
@@ -116,6 +157,33 @@ def validate_date_format(date_str: str, allow_future: bool = False) -> date:
         raise typer.Exit(1)
 
     return parsed_date
+
+
+@etl_app.command("research-data")
+def etl_research_data(
+    skip_indices: bool = typer.Option(False, "--skip-indices", help="Skip index membership load"),
+    skip_features: bool = typer.Option(False, "--skip-features", help="Skip indicator computation"),
+):
+    """Populate datasets the research API/MCP need (index membership, indicators).
+
+    [bold]Example:[/bold]
+        champion etl research-data
+    """
+    from champion.orchestration.flows.research_data_flow import (
+        features_indicators_flow,
+        index_constituents_archive_flow,
+        instrument_profile_flow,
+    )
+
+    try:
+        if not skip_indices:
+            typer.echo(f"Indices: {index_constituents_archive_flow()}")
+            typer.echo(f"Profiles: {instrument_profile_flow()}")
+        if not skip_features:
+            typer.echo(f"Features: {features_indicators_flow()}")
+    except Exception as e:
+        typer.secho(f"Research data ETL failed: {e}", fg=typer.colors.RED)
+        raise typer.Exit(1) from e
 
 
 @etl_app.command("index")

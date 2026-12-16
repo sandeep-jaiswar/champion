@@ -297,6 +297,40 @@ def write_macro_parquet(df: pl.DataFrame, start_date: datetime, end_date: dateti
         raise
 
 
+def drop_existing_macro_rows(df: pl.DataFrame) -> tuple[pl.DataFrame, int]:
+    """Remove rows already stored with the same (code, date, value).
+
+    A changed value for an existing (code, date) is kept: that is a revision and
+    the reader picks the newest ingest. Returns (remaining, skipped_count).
+    """
+    needed = {"indicator_code", "indicator_date", "value"}
+    if df.is_empty() or not needed.issubset(df.columns):
+        return df, 0
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+
+    st = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=st.clickhouse_host, port=st.clickhouse_port, username=st.clickhouse_user,
+        password=st.clickhouse_password, database=st.clickhouse_database,
+    )
+    dates = df["indicator_date"].cast(pl.Date)
+    stored = client.query(
+        "SELECT indicator_code, indicator_date, argMax(value, ingest_time) FROM macro_indicators "
+        "WHERE indicator_date BETWEEN {lo:Date} AND {hi:Date} GROUP BY indicator_code, indicator_date",
+        {"lo": dates.min(), "hi": dates.max()},
+    ).result_rows
+    have = {(c, d): (None if v is None else round(v, 6)) for c, d, v in stored}
+    keep = []
+    for code, d, v in zip(df["indicator_code"], dates, df["value"], strict=True):
+        key = (code, d)
+        same = key in have and have[key] == (None if v is None else round(v, 6))
+        keep.append(not same)
+    mask = pl.Series(keep)
+    return df.filter(mask), len(keep) - sum(keep)
+
+
 def load_macro_clickhouse(parquet_path: str | Path) -> int:
     """Load macro indicators Parquet file into ClickHouse macro_indicators table."""
     try:
@@ -308,6 +342,11 @@ def load_macro_clickhouse(parquet_path: str | Path) -> int:
             return 0
 
         from champion.warehouse.clickhouse.batch_loader import ClickHouseLoader
+
+        df, skipped = drop_existing_macro_rows(df)
+        logger.info("macro_skipped_existing", skipped=skipped, remaining=len(df))
+        if len(df) == 0:
+            return 0
 
         loader = ClickHouseLoader()
         loader.connect()

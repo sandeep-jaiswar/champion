@@ -1,0 +1,95 @@
+# Read-only Champion tools for the local Market Researcher profile.
+# Unknown tools are denied. No tool accepts arbitrary SQL.
+
+profile: champion-market-researcher
+deny_by_default: true
+max_rows_per_call: 500
+max_date_range_days: 3650
+query_timeout_seconds: 20
+
+tools:
+  - name: champion.resolve_instrument
+    purpose: Resolve a company or ticker to Champion's canonical instrument identity.
+    access: read
+    required_response_fields: [instrument_id, symbol, exchange, source, data_as_of, lineage_ref]
+
+  - name: champion.get_company_profile
+    purpose: Retrieve company identity, sector, industry, and listing metadata.
+    access: read
+    required_response_fields: [instrument_id, source, data_as_of, lineage_ref, limitations]
+
+  - name: champion.get_price_history
+    purpose: Retrieve bounded historical market prices for context and valuation dates.
+    access: read
+    allowed_parameters: [instrument_id, exchange, start_date, end_date, adjusted]
+    required_response_fields: [data, source, data_as_of, lineage_ref, warnings]
+
+  - name: champion.get_latest_financials
+    purpose: Retrieve the latest available normalized financial statements and metadata.
+    access: read
+    allowed_parameters: [instrument_id, period_basis, statement_type]
+    required_response_fields: [data, filing_date, period_end, currency, unit_scale, source, data_as_of, lineage_ref, limitations]
+
+  - name: champion.get_financials
+    purpose: Retrieve bounded historical normalized financial statements.
+    access: read
+    allowed_parameters: [instrument_id, start_period, end_period, period_basis, statement_type]
+    required_response_fields: [data, filing_date, period_end, source, data_as_of, lineage_ref, warnings]
+
+  - name: champion.get_corporate_actions
+    purpose: Retrieve splits, dividends, rights, and other actions affecting interpretation.
+    access: read
+    allowed_parameters: [instrument_id, start_date, end_date]
+    required_response_fields: [data, source, data_as_of, lineage_ref, limitations]
+
+  - name: champion.screen_peers
+    purpose: Find candidate peers using explicit, reviewable filters.
+    access: read
+    allowed_parameters: [sector, industry, exchange, market_cap_min, market_cap_max, limit, as_of]
+    required_response_fields: [data, filters_applied, data_as_of, lineage_ref, warnings]
+
+  - name: champion.get_valuation_inputs
+    purpose: Retrieve approved market and financial inputs for comparable-company analysis.
+    access: read
+    allowed_parameters: [instrument_ids, as_of, metrics]
+    required_response_fields: [data, metric_definitions, source, data_as_of, lineage_ref, limitations]
+
+  - name: champion.get_data_quality
+    purpose: Retrieve freshness, completeness, validation, and known-warning metadata.
+    access: read
+    allowed_parameters: [dataset, instrument_ids, as_of]
+    required_response_fields: [quality_status, checks, data_as_of, lineage_ref, limitations]
+
+  - name: champion.get_lineage
+    purpose: Retrieve dataset, source, transformation, and snapshot lineage.
+    access: read
+    allowed_parameters: [lineage_refs]
+    required_response_fields: [lineage, source, data_as_of, limitations]
+
+  - name: champion.create_research_snapshot
+    purpose: Create an immutable local snapshot reference for reproducible research drafts.
+    access: snapshot-create-only
+    requires_confirmation: true
+    writes_source_data: false
+    required_response_fields: [snapshot_id, data_as_of, lineage_ref, limitations]
+
+local_file_tools:
+  - name: read
+    access: read
+    scope: ./out/market-researcher
+  - name: write_draft
+    access: write-draft-only
+    scope: ./out/market-researcher
+    allowed_extensions: [.md, .json, .csv]
+
+explicitly_denied:
+  - arbitrary_sql
+  - clickhouse_direct
+  - parquet_direct
+  - shell_or_process_execution
+  - arbitrary_web_browsing
+  - source_data_insert_update_delete
+  - model_or_prompt_configuration_changes
+  - trade_execution
+  - transaction_execution
+  - external_publication

@@ -18,7 +18,7 @@ class APISettings(BaseSettings):
     api_prefix: str = Field(default="/api/v1", description="API prefix")
 
     # Server Settings
-    host: str = Field(default="0.0.0.0", description="API host")
+    host: str = Field(default="127.0.0.1", description="API host")
     port: int = Field(default=8000, description="API port")
 
     # CORS Settings

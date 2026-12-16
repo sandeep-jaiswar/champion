@@ -192,7 +192,10 @@ init_clickhouse() {
   CHAMPION_CLICKHOUSE_HOST=127.0.0.1 \
   CHAMPION_CLICKHOUSE_PORT=8123 \
   CHAMPION_CLICKHOUSE_DATABASE=champion \
-  "$PYTHON_EXE" "$SCRIPT_DIR/scripts/init_demo_user.py"
+  # The venv uses the Windows interpreter even when this script is running
+  # inside WSL. Pass it a Windows path; otherwise Python converts /mnt/d/... 
+  # into the invalid Windows path D:\\mnt\\d\\....
+  "$PYTHON_EXE" "$ROOT_WIN/scripts/init_demo_user.py"
 }
 
 start_bg_service() {

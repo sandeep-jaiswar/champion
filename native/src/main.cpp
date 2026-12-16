@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +28,8 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <implot.h>
 #include <nlohmann/json.hpp>
+#include "backtest_engine.hpp"
+#include "design_system.hpp"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
@@ -58,8 +61,23 @@ struct ResearchEvent {
     std::string detail;
 };
 
+struct SavedExperiment {
+    std::string name;
+    std::string symbol;
+    int fast{9};
+    int slow{21};
+    int date_range_days{365};
+    double initial_capital{100000.0};
+    double position_fraction{1.0};
+    double commission_bps{10.0};
+    double slippage_bps{5.0};
+    double total_return_pct{};
+    double max_drawdown_pct{};
+    double sharpe_ratio{};
+};
+
 enum class DataState { Loading, Ready, NoData, Error, Maintenance };
-enum class Screen { Overview, Chart, Backtest, Trades, Research, Diagnostics };
+enum class Screen { Chart, StrategyTester, Trades, Research };
 
 struct QueryResult {
     bool ok{false};
@@ -69,9 +87,13 @@ struct QueryResult {
 };
 
 struct AppState {
-    Screen screen{Screen::Overview};
+    Screen screen{Screen::Chart};
     DataState data_state{DataState::Loading};
     std::string symbol{"RELIANCE"};
+    char symbol_input[64]{"RELIANCE"};
+    int timeframe_index{0};
+    int date_range_days{365};
+    bool show_diagnostics{false};
     std::string error_message;
     std::vector<Bar> bars;
     std::vector<ResearchEvent> events;
@@ -79,6 +101,21 @@ struct AppState {
     std::uint64_t request_id{0};
     int fast{9};
     int slow{21};
+    double initial_capital{100000.0};
+    double position_fraction{1.0};
+    double commission_bps{10.0};
+    double slippage_bps{5.0};
+    bool show_strategy_config{true};
+    bool show_research_context{true};
+    bool show_fast_ma{true};
+    bool show_slow_ma{true};
+    bool show_volume{true};
+    bool show_draw_tools{false};
+    bool replay_mode{false};
+    bool alert_armed{false};
+    std::string chart_notice;
+    char experiment_name[96]{"SMA crossover study"};
+    std::vector<SavedExperiment> saved_experiments;
     std::string last_query_error;
 };
 
@@ -103,6 +140,57 @@ std::string sql_literal(std::string value) {
         else escaped += c;
     }
     return escaped;
+}
+
+std::filesystem::path experiment_store_path() {
+    return std::filesystem::current_path() / "champion_experiments.json";
+}
+
+void load_experiments(AppState& state) {
+    std::ifstream input(experiment_store_path());
+    if (!input) return;
+    try {
+        const json stored = json::parse(input);
+        if (!stored.is_array()) return;
+        for (const auto& item : stored) {
+            SavedExperiment experiment;
+            experiment.name = item.value("name", "Untitled experiment");
+            experiment.symbol = item.value("symbol", "");
+            experiment.fast = item.value("fast", 9);
+            experiment.slow = item.value("slow", 21);
+            experiment.date_range_days = item.value("date_range_days", 365);
+            experiment.initial_capital = item.value("initial_capital", 100000.0);
+            experiment.position_fraction = item.value("position_fraction", 1.0);
+            experiment.commission_bps = item.value("commission_bps", 10.0);
+            experiment.slippage_bps = item.value("slippage_bps", 5.0);
+            experiment.total_return_pct = item.value("total_return_pct", 0.0);
+            experiment.max_drawdown_pct = item.value("max_drawdown_pct", 0.0);
+            experiment.sharpe_ratio = item.value("sharpe_ratio", 0.0);
+            if (!experiment.name.empty()) state.saved_experiments.push_back(std::move(experiment));
+        }
+    } catch (const std::exception&) {
+        // A corrupt local experiment file must never prevent market research.
+    }
+}
+
+void persist_experiments(const AppState& state) {
+    json stored = json::array();
+    for (const auto& experiment : state.saved_experiments) {
+        stored.push_back({
+            {"name", experiment.name}, {"symbol", experiment.symbol},
+            {"fast", experiment.fast}, {"slow", experiment.slow},
+            {"date_range_days", experiment.date_range_days},
+            {"initial_capital", experiment.initial_capital},
+            {"position_fraction", experiment.position_fraction},
+            {"commission_bps", experiment.commission_bps},
+            {"slippage_bps", experiment.slippage_bps},
+            {"total_return_pct", experiment.total_return_pct},
+            {"max_drawdown_pct", experiment.max_drawdown_pct},
+            {"sharpe_ratio", experiment.sharpe_ratio}
+        });
+    }
+    std::ofstream output(experiment_store_path());
+    if (output) output << stored.dump(2);
 }
 
 std::vector<Trade> crossover_trades(const std::vector<Bar>& bars, int fast_window, int slow_window) {
@@ -142,8 +230,29 @@ std::vector<Trade> crossover_trades(const std::vector<Bar>& bars, int fast_windo
 }
 
 std::string endpoint() {
-    if (const char* value = std::getenv("CHAMPION_CLICKHOUSE_URL")) return value;
-    return "http://127.0.0.1:8123/";
+    // Resolve once per process. Do not spawn a WSL shell for every query.
+    static const std::string resolved_endpoint = [] {
+        if (const char* value = std::getenv("CHAMPION_CLICKHOUSE_URL")) return std::string(value);
+        // WSL2's Windows localhost forwarding can change after a restart. Use
+        // the current Ubuntu address when no explicit endpoint was supplied.
+        FILE* pipe = _popen("wsl.exe -d Ubuntu -- hostname -I", "r");
+        if (pipe) {
+            char buffer[256]{};
+            if (std::fgets(buffer, sizeof(buffer), pipe)) {
+                _pclose(pipe);
+                std::string address(buffer);
+                const auto first_space = address.find_first_of(" \t\r\n");
+                address.resize(first_space == std::string::npos ? address.size() : first_space);
+                const bool valid_ipv4 = !address.empty() &&
+                    std::all_of(address.begin(), address.end(), [](unsigned char c) { return std::isdigit(c) || c == '.'; });
+                if (valid_ipv4) return "http://" + address + ":8123/";
+            } else {
+                _pclose(pipe);
+            }
+        }
+        return std::string("http://127.0.0.1:8123/");
+    }();
+    return resolved_endpoint;
 }
 
 std::wstring wide(std::string_view value) {
@@ -168,6 +277,7 @@ std::string clickhouse_query(const std::string& query) {
 
     HINTERNET session = WinHttpOpen(L"ChampionTradingLab/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
     if (!session) throw std::runtime_error("WinHTTP session failed");
+    WinHttpSetTimeouts(session, 3000, 5000, 10000, 10000);
     HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"POST", path, nullptr, nullptr, nullptr, parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
     const std::wstring content_type = L"Content-Type: text/plain; charset=utf-8\r\n";
@@ -178,6 +288,16 @@ std::string clickhouse_query(const std::string& query) {
         if (connection) WinHttpCloseHandle(connection);
         WinHttpCloseHandle(session);
         throw std::runtime_error("ClickHouse request failed");
+    }
+    DWORD status_code = 0;
+    DWORD status_size = sizeof(status_code);
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                             WINHTTP_NO_HEADER_INDEX) || status_code < 200 || status_code >= 300) {
+        WinHttpCloseHandle(request);
+        WinHttpCloseHandle(connection);
+        WinHttpCloseHandle(session);
+        throw std::runtime_error("ClickHouse returned a non-success HTTP status");
     }
     std::string body;
     DWORD available = 0;
@@ -194,13 +314,13 @@ std::string clickhouse_query(const std::string& query) {
     return body;
 }
 
-QueryResult load_bars(std::string symbol) {
+QueryResult load_bars(std::string symbol, int date_range_days) {
     QueryResult result;
     try {
         std::ostringstream sql;
         sql << "SELECT TradDt, OpnPric, HghPric, LwPric, ClsPric, TtlTradgVol "
                "FROM " << sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion") << ".normalized_equity_ohlc FINAL WHERE TckrSymb = '"
-            << sql_literal(symbol) << "' AND SctySrs IN ('EQ','BE') AND TradDt >= today() - INTERVAL 365 DAY "
+            << sql_literal(symbol) << "' AND SctySrs IN ('EQ','BE') AND TradDt >= today() - INTERVAL " << date_range_days << " DAY "
                "ORDER BY TradDt ASC FORMAT JSONEachRow";
         const auto body = clickhouse_query(sql.str());
         std::istringstream lines(body);
@@ -208,7 +328,7 @@ QueryResult load_bars(std::string symbol) {
             if (line.empty()) continue;
             const auto row = json::parse(line);
             const Bar bar{row.value("TradDt", ""), row.value("OpnPric", 0.0), row.value("HghPric", 0.0), row.value("LwPric", 0.0), row.value("ClsPric", 0.0), row.value("TtlTradgVol", 0.0)};
-            if (bar.date.empty() || !std::isfinite(bar.open) || !std::isfinite(bar.high) || !std::isfinite(bar.low) || !std::isfinite(bar.close) || !std::isfinite(bar.volume) || bar.open <= 0.0 || bar.high <= 0.0 || bar.low <= 0.0 || bar.close <= 0.0 || bar.high < bar.low || bar.volume < 0.0) continue;
+            if (bar.date.empty() || !std::isfinite(bar.open) || !std::isfinite(bar.high) || !std::isfinite(bar.low) || !std::isfinite(bar.close) || !std::isfinite(bar.volume) || bar.open <= 0.0 || bar.high <= 0.0 || bar.low <= 0.0 || bar.close <= 0.0 || bar.high < bar.low || bar.open < bar.low || bar.open > bar.high || bar.close < bar.low || bar.close > bar.high || bar.volume < 0.0) continue;
             result.bars.push_back(bar);
         }
         const auto database = sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion");
@@ -239,7 +359,12 @@ QueryResult load_bars(std::string symbol) {
 
 void request_symbol(AppState& state, std::string symbol) {
     if (symbol.empty()) return;
+    std::transform(symbol.begin(), symbol.end(), symbol.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (symbol.size() >= sizeof(state.symbol_input)) symbol.resize(sizeof(state.symbol_input) - 1);
     state.symbol = std::move(symbol);
+    std::snprintf(state.symbol_input, sizeof(state.symbol_input), "%s", state.symbol.c_str());
+    state.bars.clear();
+    state.events.clear();
     if (maintenance_enabled()) {
         state.data_state = DataState::Maintenance;
         state.bars.clear();
@@ -248,7 +373,8 @@ void request_symbol(AppState& state, std::string symbol) {
     state.data_state = DataState::Loading;
     state.error_message.clear();
     ++state.request_id;
-    state.pending = std::async(std::launch::async, [symbol = state.symbol] { return load_bars(symbol); });
+    const int date_range_days = state.date_range_days;
+    state.pending = std::async(std::launch::async, [symbol = state.symbol, date_range_days] { return load_bars(symbol, date_range_days); });
 }
 
 void poll_request(AppState& state) {
@@ -279,9 +405,22 @@ const char* state_name(DataState state) {
     return "UNKNOWN";
 }
 
-void draw_ohlc(const std::vector<Bar>& bars, int fast_window, int slow_window) {
-    if (bars.empty() || !ImPlot::BeginPlot("##ohlc", ImVec2(-1, 470))) return;
+void draw_ohlc(const AppState& state,
+               const std::vector<Bar>& bars,
+               int fast_window,
+               int slow_window,
+               const champion::backtest::BacktestResult* backtest = nullptr) {
+    if (bars.empty() || !ImPlot::BeginPlot("##ohlc", ImVec2(-1, 400))) return;
     ImPlot::SetupAxes("Date", "Price", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
+    const int tick_count = std::min(8, static_cast<int>(bars.size()));
+    std::vector<double> tick_positions;
+    std::vector<const char*> tick_labels;
+    for (int i = 0; i < tick_count; ++i) {
+        const std::size_t index = static_cast<std::size_t>((bars.size() - 1) * i / std::max(1, tick_count - 1));
+        tick_positions.push_back(static_cast<double>(index));
+        tick_labels.push_back(bars[index].date.c_str());
+    }
+    ImPlot::SetupAxisTicks(ImAxis_X1, tick_positions.data(), tick_count, tick_labels.data());
     const double width = 0.65;
     std::vector<double> x(bars.size());
     std::vector<double> fast(bars.size());
@@ -308,8 +447,24 @@ void draw_ohlc(const std::vector<Bar>& bars, int fast_window, int slow_window) {
         draw->AddLine(high, low, tint, 1.0f);
         draw->AddRectFilled(ImVec2(std::min(open.x, close.x), std::min(open.y, close.y)), ImVec2(std::max(open.x, close.x), std::max(open.y, close.y)), tint);
     }
-    ImPlot::PlotLine("Fast MA", x.data(), fast.data(), static_cast<int>(fast.size()));
-    ImPlot::PlotLine("Slow MA", x.data(), slow.data(), static_cast<int>(slow.size()));
+    if (state.show_fast_ma) ImPlot::PlotLine("Fast MA", x.data(), fast.data(), static_cast<int>(fast.size()));
+    if (state.show_slow_ma) ImPlot::PlotLine("Slow MA", x.data(), slow.data(), static_cast<int>(slow.size()));
+    if (backtest != nullptr && !backtest->trades.empty()) {
+        std::vector<double> entries;
+        std::vector<double> entry_prices;
+        std::vector<double> exits;
+        std::vector<double> exit_prices;
+        for (const auto& trade : backtest->trades) {
+            entries.push_back(static_cast<double>(trade.entry_bar_index));
+            entry_prices.push_back(trade.entry_fill_price);
+            exits.push_back(static_cast<double>(trade.exit_bar_index));
+            exit_prices.push_back(trade.exit_fill_price);
+        }
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Up, 8.0f, champion::ui::color::positive, IMPLOT_AUTO, champion::ui::color::positive);
+        ImPlot::PlotScatter("Entries", entries.data(), entry_prices.data(), static_cast<int>(entries.size()));
+        ImPlot::SetNextMarkerStyle(ImPlotMarker_Down, 8.0f, champion::ui::color::negative, IMPLOT_AUTO, champion::ui::color::negative);
+        ImPlot::PlotScatter("Exits", exits.data(), exit_prices.data(), static_cast<int>(exits.size()));
+    }
     if (ImPlot::IsPlotHovered()) {
         const double cursor = ImPlot::GetPlotMousePos().x;
         const auto index = static_cast<std::size_t>(std::clamp(cursor, 0.0, static_cast<double>(bars.size() - 1)));
@@ -318,11 +473,18 @@ void draw_ohlc(const std::vector<Bar>& bars, int fast_window, int slow_window) {
         ImGui::Text("%s", bars[index].date.c_str());
         ImGui::Text("O %.2f  H %.2f  L %.2f  C %.2f", bars[index].open, bars[index].high, bars[index].low, bars[index].close);
         ImGui::Text("Volume %.0f", bars[index].volume);
+        if (backtest != nullptr) {
+            for (const auto& trade : backtest->trades) {
+                if (trade.entry_bar_index == index) ImGui::TextColored(champion::ui::color::positive, "ENTRY  %.2f", trade.entry_fill_price);
+                if (trade.exit_bar_index == index) ImGui::TextColored(champion::ui::color::negative, "EXIT   %.2f  net %+.2f%%", trade.exit_fill_price, trade.return_pct);
+            }
+        }
         ImGui::EndTooltip();
     }
     ImPlot::EndPlot();
-    if (ImPlot::BeginPlot("##volume", ImVec2(-1, 150))) {
+    if (state.show_volume && ImPlot::BeginPlot("##volume", ImVec2(-1, 110))) {
         ImPlot::SetupAxes("Date", "Volume", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxisTicks(ImAxis_X1, tick_positions.data(), tick_count, tick_labels.data());
         std::vector<double> volume(bars.size());
         for (std::size_t i = 0; i < bars.size(); ++i) volume[i] = bars[i].volume;
         ImPlot::PlotBars("Volume", x.data(), volume.data(), static_cast<int>(volume.size()), 0.7);
@@ -343,54 +505,261 @@ void draw_status(AppState& state) {
     ImGui::EndChild();
 }
 
+champion::backtest::BacktestResult run_workspace_backtest(const AppState& state) {
+    std::vector<champion::backtest::Bar> bars;
+    bars.reserve(state.bars.size());
+    for (const auto& bar : state.bars) {
+        bars.push_back({bar.date, bar.open, bar.high, bar.low, bar.close, bar.volume});
+    }
+    champion::backtest::BacktestConfig config;
+    config.fast_window = state.fast;
+    config.slow_window = state.slow;
+    config.initial_capital = state.initial_capital;
+    config.position_fraction = state.position_fraction;
+    config.commission_bps = state.commission_bps;
+    config.slippage_bps = state.slippage_bps;
+    return champion::backtest::run_sma_crossover(bars, config);
+}
+
+void draw_diagnostics(const AppState& state) {
+    champion::ui::SectionLabel("DATA STATUS");
+    ImGui::Text("Endpoint: %s", endpoint().c_str());
+    ImGui::Text("Database: %s", sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion").c_str());
+    ImGui::Text("Table: normalized_equity_ohlc FINAL");
+    ImGui::Text("Rows loaded: %zu", state.bars.size());
+    if (!state.bars.empty()) ImGui::Text("Latest bar: %s", state.bars.back().date.c_str());
+    ImGui::Text("Price policy: raw OHLCV");
+    ImGui::Text("Execution: next-session open");
+    ImGui::Text("Research events: %zu", state.events.size());
+    ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.6f, 1.0f), "Database operations: SELECT only");
+}
+
+void draw_metric(const char* label, const char* value, const ImVec4& tint) {
+    champion::ui::MetricCard(label, value, nullptr, tint);
+}
+
+void draw_summary(const champion::backtest::SummaryMetrics& summary) {
+    champion::ui::BeginPanel("##summary_metrics_panel", ImVec2(0, 62));
+    if (!ImGui::BeginTable("##summary_metrics", 4, ImGuiTableFlags_SizingStretchSame)) {
+        champion::ui::EndPanel();
+        return;
+    }
+    char return_text[32]{};
+    char drawdown_text[32]{};
+    char trades_text[32]{};
+    char sharpe_text[32]{};
+    std::snprintf(return_text, sizeof(return_text), "%+.2f%%", summary.total_return_pct);
+    std::snprintf(drawdown_text, sizeof(drawdown_text), "-%.2f%%", summary.max_drawdown_pct);
+    std::snprintf(trades_text, sizeof(trades_text), "%zu", summary.total_trades);
+    std::snprintf(sharpe_text, sizeof(sharpe_text), "%.2f", summary.sharpe_ratio);
+    const struct Metric { const char* label; const char* value; ImVec4 tint; } metrics[] = {
+        {"NET RETURN", return_text, summary.total_return_pct >= 0.0 ? champion::ui::color::positive : champion::ui::color::negative},
+        {"MAX DRAWDOWN", drawdown_text, champion::ui::color::negative},
+        {"TRADES", trades_text, champion::ui::color::text},
+        {"SHARPE", sharpe_text, champion::ui::color::accent},
+    };
+    for (const auto& metric : metrics) { ImGui::TableNextColumn(); draw_metric(metric.label, metric.value, metric.tint); }
+    ImGui::EndTable();
+    champion::ui::EndPanel();
+}
+
+void draw_market_snapshot(const AppState& state) {
+    if (state.bars.empty()) return;
+    champion::ui::BeginPanel("##market_snapshot", ImVec2(0, 82));
+    if (ImGui::BeginTable("##market_snapshot_table", 4, ImGuiTableFlags_SizingStretchSame)) {
+        const Bar& first = state.bars.front();
+        const Bar& latest = state.bars.back();
+        const double change_pct = first.close > 0.0 ? (latest.close / first.close - 1.0) * 100.0 : 0.0;
+        const double high = std::max_element(state.bars.begin(), state.bars.end(), [](const auto& a, const auto& b) { return a.high < b.high; })->high;
+        const double low = std::min_element(state.bars.begin(), state.bars.end(), [](const auto& a, const auto& b) { return a.low < b.low; })->low;
+        char close_text[32]{}, change_text[32]{}, range_text[64]{}, volume_text[32]{};
+        std::snprintf(close_text, sizeof(close_text), "%.2f", latest.close);
+        std::snprintf(change_text, sizeof(change_text), "%+.2f%%", change_pct);
+        std::snprintf(range_text, sizeof(range_text), "%.2f — %.2f", low, high);
+        std::snprintf(volume_text, sizeof(volume_text), "%.1fM", latest.volume / 1000000.0);
+        const struct Metric { const char* label; const char* value; ImVec4 tint; } metrics[] = {
+            {"LAST CLOSE", close_text, champion::ui::color::text},
+            {"PERIOD CHANGE", change_text, change_pct >= 0.0 ? champion::ui::color::positive : champion::ui::color::negative},
+            {"PERIOD RANGE", range_text, champion::ui::color::accent},
+            {"LATEST VOLUME", volume_text, champion::ui::color::text_muted},
+        };
+        for (const auto& metric : metrics) {
+            ImGui::TableNextColumn();
+            draw_metric(metric.label, metric.value, metric.tint);
+        }
+        ImGui::EndTable();
+    }
+    champion::ui::EndPanel();
+}
+
+void draw_chart_toolbar(AppState& state) {
+    champion::ui::BeginPanel("##chart_toolbar", ImVec2(0, 48));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(champion::ui::color::text_muted, "CHART");
+    ImGui::SameLine();
+    if (ImGui::Button("Indicators")) ImGui::OpenPopup("##indicator_menu");
+    if (ImGui::BeginPopup("##indicator_menu")) {
+        ImGui::TextDisabled("OVERLAYS");
+        ImGui::Checkbox("Fast SMA", &state.show_fast_ma);
+        ImGui::Checkbox("Slow SMA", &state.show_slow_ma);
+        ImGui::Checkbox("Volume", &state.show_volume);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Draw")) {
+        state.show_draw_tools = !state.show_draw_tools;
+        state.chart_notice = state.show_draw_tools ? "Drawing mode enabled: chart annotations are next." : "Drawing mode closed.";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(state.replay_mode ? "Replay on" : "Replay")) {
+        state.replay_mode = !state.replay_mode;
+        state.chart_notice = state.replay_mode ? "Replay mode enabled: historical bar controls are next." : "Replay mode closed.";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(state.alert_armed ? "Alert armed" : "Alert")) {
+        state.alert_armed = !state.alert_armed;
+        state.chart_notice = state.alert_armed ? "Alert armed for this workspace." : "Alert removed.";
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Pan / zoom with mouse wheel and drag");
+    champion::ui::EndPanel();
+    if (!state.chart_notice.empty()) {
+        ImGui::TextColored(champion::ui::color::accent, "%s", state.chart_notice.c_str());
+    }
+}
+
+void draw_strategy_panel(AppState& state, const champion::backtest::BacktestResult& result) {
+    champion::ui::SectionLabel("EXPERIMENT CONFIGURATION");
+    ImGui::TextDisabled("Every result is defined by its data range, strategy parameters, and execution assumptions.");
+    ImGui::SetNextItemWidth(300);
+    ImGui::InputTextWithHint("Experiment name", "Name this experiment", state.experiment_name, sizeof(state.experiment_name));
+    ImGui::SameLine();
+    if (champion::ui::PrimaryButton("Save experiment")) {
+        SavedExperiment experiment;
+        experiment.name = state.experiment_name;
+        experiment.symbol = state.symbol;
+        experiment.fast = state.fast;
+        experiment.slow = state.slow;
+        experiment.date_range_days = state.date_range_days;
+        experiment.initial_capital = state.initial_capital;
+        experiment.position_fraction = state.position_fraction;
+        experiment.commission_bps = state.commission_bps;
+        experiment.slippage_bps = state.slippage_bps;
+        experiment.total_return_pct = result.summary.total_return_pct;
+        experiment.max_drawdown_pct = result.summary.max_drawdown_pct;
+        experiment.sharpe_ratio = result.summary.sharpe_ratio;
+        state.saved_experiments.push_back(std::move(experiment));
+        persist_experiments(state);
+    }
+    ImGui::Spacing();
+    const double min_position = 0.1;
+    const double max_position = 1.0;
+    if (ImGui::BeginTable("##strategy_inputs", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        ImGui::SliderInt("Fast SMA", &state.fast, 3, std::max(4, state.slow - 1));
+        ImGui::SliderInt("Slow SMA", &state.slow, state.fast + 1, 120);
+        ImGui::TableNextColumn();
+        ImGui::InputDouble("Initial capital", &state.initial_capital, 1000.0, 10000.0, "%.0f");
+        ImGui::SliderScalar("Position fraction", ImGuiDataType_Double, &state.position_fraction, &min_position, &max_position, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndTable();
+    }
+    champion::ui::SectionLabel("EXECUTION ASSUMPTIONS");
+    ImGui::Text("Signals evaluate at bar close and fill at the next session open.");
+    ImGui::InputDouble("Commission (bps)", &state.commission_bps, 1.0, 5.0, "%.1f");
+    ImGui::SameLine();
+    ImGui::InputDouble("Slippage (bps)", &state.slippage_bps, 1.0, 5.0, "%.1f");
+    ImGui::TextDisabled("Daily NSE equity bars | long-only SMA crossover | liquidate at final close");
+}
+
+void draw_workspace_header(AppState& state) {
+    champion::ui::BeginPanel("##workspace_header", ImVec2(0, 58));
+    ImGui::TextColored(champion::ui::color::accent, "CHAMPION");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("RESEARCH WORKSPACE");
+    champion::ui::Badge("INDIAN EQUITIES", champion::ui::color::text_muted);
+    champion::ui::Badge(state_name(state.data_state), state.data_state == DataState::Ready ? champion::ui::color::positive : champion::ui::color::warning);
+    ImGui::SameLine(std::max(0.0f, ImGui::GetWindowWidth() - 190.0f));
+    if (champion::ui::PrimaryButton("New experiment")) state.screen = Screen::StrategyTester;
+    ImGui::TextDisabled("Investigate ideas, test assumptions, and keep every result reproducible.");
+    champion::ui::EndPanel();
+}
+
 void draw_screen(AppState& state) {
     if (state.data_state != DataState::Ready) {
         draw_status(state);
         return;
     }
-    ImGui::Text("%s  |  %zu real bars", state.symbol.c_str(), state.bars.size());
-    if (state.screen == Screen::Chart || state.screen == Screen::Overview || state.screen == Screen::Backtest) draw_ohlc(state.bars, state.fast, state.slow);
-    if (state.screen == Screen::Backtest) {
-        ImGui::SeparatorText("BACKTEST PARAMETERS");
-        ImGui::SliderInt("Fast MA", &state.fast, 3, 30);
-        ImGui::SliderInt("Slow MA", &state.slow, state.fast + 1, 80);
-        const auto trades = crossover_trades(state.bars, state.fast, state.slow);
-        double compounded = 1.0;
-        for (const auto& trade : trades) compounded *= 1.0 + trade.return_pct;
-        ImGui::Text("Trades %zu | Net return %.2f%% | All values use queried bars", trades.size(), (compounded - 1.0) * 100.0);
-        if (ImPlot::BeginPlot("##equity", ImVec2(-1, 220))) {
-            std::vector<double> x, equity;
-            double value = 1.0;
-            for (std::size_t i = 0; i < state.bars.size(); ++i) {
-                x.push_back(static_cast<double>(i));
-                if (i > 0 && state.bars[i].close > state.bars[i - 1].close) value *= 1.0 + (state.bars[i].close / state.bars[i - 1].close - 1.0);
-                equity.push_back(value);
+
+    const auto result = run_workspace_backtest(state);
+    ImGui::TextColored(champion::ui::color::text, "%s", state.symbol.c_str());
+    champion::ui::Badge("NSE · DAILY", champion::ui::color::text_muted);
+    champion::ui::Badge("SELECT ONLY", champion::ui::color::positive);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu bars · %s → %s", state.bars.size(), state.bars.front().date.c_str(), state.bars.back().date.c_str());
+    if (state.screen == Screen::Chart || state.screen == Screen::Research) draw_market_snapshot(state);
+    else draw_summary(result.summary);
+    ImGui::Spacing();
+    draw_chart_toolbar(state);
+    draw_ohlc(state, state.bars, state.fast, state.slow, &result);
+
+    if (state.screen == Screen::Chart) {
+        champion::ui::SectionLabel("WORKSPACE OVERVIEW");
+        ImGui::TextWrapped("Use the chart to form a hypothesis, then open Strategy Tester to make the assumptions explicit. Entries and exits are shown directly on the chart.");
+        ImGui::Text("Latest close %.2f  |  Range %.2f - %.2f  |  Exposure %.1f%%", state.bars.back().close,
+                    std::min_element(state.bars.begin(), state.bars.end(), [](const auto& a, const auto& b) { return a.low < b.low; })->low,
+                    std::max_element(state.bars.begin(), state.bars.end(), [](const auto& a, const auto& b) { return a.high < b.high; })->high,
+                    result.summary.exposure_pct);
+    } else if (state.screen == Screen::StrategyTester) {
+        draw_strategy_panel(state, result);
+        champion::ui::SectionLabel("EQUITY AND RISK");
+        if (ImPlot::BeginPlot("##equity", ImVec2(-1, 240))) {
+            std::vector<double> x, equity, benchmark;
+            x.reserve(result.equity_curve.size());
+            equity.reserve(result.equity_curve.size());
+            benchmark.reserve(result.equity_curve.size());
+            const double first_close = state.bars.front().close;
+            for (const auto& point : result.equity_curve) {
+                x.push_back(static_cast<double>(point.bar_index));
+                equity.push_back(point.equity);
+                benchmark.push_back(first_close > 0.0 ? result.summary.initial_capital * point.close / first_close : result.summary.initial_capital);
             }
+            ImPlot::SetupAxes("Bar", "Equity", ImPlotAxisFlags_NoHighlight, ImPlotAxisFlags_AutoFit);
+            const int tick_count = std::min(8, static_cast<int>(state.bars.size()));
+            std::vector<double> tick_positions;
+            std::vector<const char*> tick_labels;
+            for (int i = 0; i < tick_count; ++i) {
+                const std::size_t index = static_cast<std::size_t>((state.bars.size() - 1) * i / std::max(1, tick_count - 1));
+                tick_positions.push_back(static_cast<double>(index));
+                tick_labels.push_back(state.bars[index].date.c_str());
+            }
+            ImPlot::SetupAxisTicks(ImAxis_X1, tick_positions.data(), tick_count, tick_labels.data());
             ImPlot::PlotLine("Equity", x.data(), equity.data(), static_cast<int>(equity.size()));
+            ImPlot::PlotLine("Buy & hold", x.data(), benchmark.data(), static_cast<int>(benchmark.size()));
             ImPlot::EndPlot();
         }
-    }
-    if (state.screen == Screen::Trades) {
-        ImGui::SeparatorText("TRADE SIGNALS");
-        const auto trades = crossover_trades(state.bars, state.fast, state.slow);
-        if (ImGui::BeginTable("##trades", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-            for (const char* header : {"Entry", "Exit", "Entry price", "Exit price", "Return"}) { ImGui::TableNextColumn(); ImGui::TextUnformatted(header); }
-            for (const auto& trade : trades) {
+        ImGui::Text("Win rate %.1f%%  |  Profit factor %.2f  |  Exposure %.1f%%  |  Sortino %.2f", result.summary.win_rate_pct, result.summary.profit_factor, result.summary.exposure_pct, result.summary.sortino_ratio);
+    } else if (state.screen == Screen::Trades) {
+        champion::ui::SectionLabel("TRADE FORENSICS");
+        ImGui::TextDisabled("Each trade links the signal bar to the next-session fill and exposes all costs.");
+        if (ImGui::BeginTable("##trades", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            for (const char* header : {"Entry", "Exit", "Qty", "Entry fill", "Exit fill", "Fees", "Slippage", "Net return"}) { ImGui::TableNextColumn(); ImGui::TextUnformatted(header); }
+            for (const auto& trade : result.trades) {
                 ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.entry_date.c_str());
-                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.exit_date.c_str());
-                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.entry_price);
-                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.exit_price);
-                ImGui::TableNextColumn(); ImGui::Text("%+.2f%%", trade.return_pct * 100.0);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.entry_timestamp.c_str());
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(trade.exit_timestamp.c_str());
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.quantity);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.entry_fill_price);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.exit_fill_price);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.total_fees);
+                ImGui::TableNextColumn(); ImGui::Text("%.2f", trade.total_slippage);
+                ImGui::TableNextColumn(); ImGui::TextColored(trade.return_pct >= 0.0 ? champion::ui::color::positive : champion::ui::color::negative, "%+.2f%%", trade.return_pct);
             }
             ImGui::EndTable();
         }
-    }
-    if (state.screen == Screen::Research) {
-        ImGui::SeparatorText("RESEARCH");
+    } else if (state.screen == Screen::Research) {
+        champion::ui::SectionLabel("RESEARCH CONTEXT");
         ImGui::Text("Date range: %s -> %s", state.bars.front().date.c_str(), state.bars.back().date.c_str());
-        ImGui::Text("High %.2f | Low %.2f | Latest %.2f", std::max_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.high < b.high; })->high, std::min_element(state.bars.begin(), state.bars.end(), [](auto& a, auto& b) { return a.low < b.low; })->low, state.bars.back().close);
-        ImGui::SeparatorText("CORPORATE ACTIONS AND DEALS");
+        champion::ui::SectionLabel("CORPORATE ACTIONS AND DEALS");
         if (state.events.empty()) {
             ImGui::TextDisabled("No research events found for this symbol.");
         } else if (ImGui::BeginTable("##research_events", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 260))) {
@@ -404,14 +773,35 @@ void draw_screen(AppState& state) {
             ImGui::EndTable();
         }
     }
-    if (state.screen == Screen::Diagnostics) {
-        ImGui::SeparatorText("READ-ONLY DATA DIAGNOSTICS");
-        ImGui::Text("Endpoint: %s", endpoint().c_str());
-        ImGui::Text("Database: %s", sql_identifier("CHAMPION_CLICKHOUSE_DATABASE", "champion").c_str());
-        ImGui::Text("Table: normalized_equity_ohlc FINAL");
-        ImGui::Text("Rows loaded: %zu", state.bars.size());
-        ImGui::Text("Latest bar: %s", state.bars.back().date.c_str());
-        ImGui::TextColored(ImVec4(0.2f, 0.85f, 0.6f, 1.0f), "Database operations: SELECT only");
+}
+
+void draw_saved_experiments(AppState& state) {
+    champion::ui::SectionLabel("SAVED EXPERIMENTS");
+    if (state.saved_experiments.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, champion::ui::color::text_muted);
+        ImGui::TextWrapped("Save a configured backtest to make it reproducible.");
+        ImGui::PopStyleColor();
+        return;
+    }
+    for (std::size_t i = 0; i < state.saved_experiments.size(); ++i) {
+        const auto& experiment = state.saved_experiments[i];
+        ImGui::PushID(static_cast<int>(i));
+        if (ImGui::Selectable(experiment.name.c_str(), false)) {
+            state.fast = experiment.fast;
+            state.slow = experiment.slow;
+            state.date_range_days = experiment.date_range_days;
+            state.initial_capital = experiment.initial_capital;
+            state.position_fraction = experiment.position_fraction;
+            state.commission_bps = experiment.commission_bps;
+            state.slippage_bps = experiment.slippage_bps;
+            std::snprintf(state.experiment_name, sizeof(state.experiment_name), "%s", experiment.name.c_str());
+            if (state.symbol != experiment.symbol) request_symbol(state, experiment.symbol);
+            state.screen = Screen::StrategyTester;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, champion::ui::color::text_muted);
+        ImGui::TextWrapped("%s  |  %+.2f%%  |  DD %.2f%%", experiment.symbol.c_str(), experiment.total_return_pct, experiment.max_drawdown_pct);
+        ImGui::PopStyleColor();
+        ImGui::PopID();
     }
 }
 
@@ -435,21 +825,24 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (!glfwInit()) return 1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     GLFWwindow* window = glfwCreateWindow(1440, 900, "Champion Trading Lab", nullptr, nullptr);
     if (!window) { glfwTerminate(); return 1; }
+    glfwMaximizeWindow(window);
     set_window_icon(window);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
-    ImGui::StyleColorsDark();
+    champion::ui::LoadFonts();
+    champion::ui::ApplyTheme();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 130");
 
     AppState state;
+    load_experiments(state);
     request_symbol(state, state.symbol);
-    const char* labels[] = {"Overview", "Chart", "Backtest", "Trades", "Research", "Diagnostics"};
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         poll_request(state);
@@ -460,22 +853,89 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         ImGui::SetNextWindowSize(ImVec2(1280, 760), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSizeConstraints(ImVec2(980, 620), ImVec2(FLT_MAX, FLT_MAX));
         ImGui::Begin("Champion Trading Lab", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
-        ImGui::TextColored(ImVec4(0.2f, 0.7f, 1.0f, 1.0f), "CHAMPION");
-        ImGui::SameLine(); ImGui::Text("TRADING LAB   |   READ ONLY   |   %s", state_name(state.data_state));
+        draw_workspace_header(state);
         ImGui::Separator();
-        ImGui::BeginChild("##nav", ImVec2(210, 0), false);
-        for (int i = 0; i < 6; ++i) {
-            const bool selected = static_cast<int>(state.screen) == i;
-            if (ImGui::Selectable(labels[i], selected)) state.screen = static_cast<Screen>(i);
+
+        champion::ui::BeginPanel("##research_toolbar", ImVec2(0, 64));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Instrument");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(270);
+        const bool submit_symbol = ImGui::InputTextWithHint("##symbol_search", "Search symbol (e.g. RELIANCE)", state.symbol_input, sizeof(state.symbol_input), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if (champion::ui::PrimaryButton("Load") || submit_symbol) request_symbol(state, state.symbol_input);
+        ImGui::SameLine();
+        ImGui::TextDisabled("NSE equity");
+
+        ImGui::SameLine(0.0f, 28.0f);
+        ImGui::TextUnformatted("Timeframe");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(150);
+        if (ImGui::BeginCombo("##timeframe", state.timeframe_index == 0 ? "1D  Daily" : "Daily source only")) {
+            if (ImGui::Selectable("1D  Daily", state.timeframe_index == 0)) state.timeframe_index = 0;
+            ImGui::Selectable("1W  Coming soon", false, ImGuiSelectableFlags_Disabled);
+            ImGui::Selectable("1M  Coming soon", false, ImGuiSelectableFlags_Disabled);
+            ImGui::EndCombo();
         }
-        ImGui::SeparatorText("WATCHLIST");
+
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Range");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130);
+        const char* range_label = state.date_range_days == 90 ? "3 months" : state.date_range_days == 180 ? "6 months" : state.date_range_days == 1095 ? "3 years" : "1 year";
+        if (ImGui::BeginCombo("##date_range", range_label)) {
+            const int ranges[] = {90, 180, 365, 1095};
+            const char* labels[] = {"3 months", "6 months", "1 year", "3 years"};
+            for (int i = 0; i < 4; ++i) {
+                const bool selected = state.date_range_days == ranges[i];
+                if (ImGui::Selectable(labels[i], selected)) {
+                    state.date_range_days = ranges[i];
+                    request_symbol(state, state.symbol);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        champion::ui::EndPanel();
+
+        ImGui::BeginChild("##nav", ImVec2(280, 0), false);
+        champion::ui::SectionLabel("WATCHLIST");
+        ImGui::PushStyleColor(ImGuiCol_Text, champion::ui::color::text_muted);
+        ImGui::TextWrapped("Click an instrument to load its workspace");
+        ImGui::PopStyleColor();
         for (const char* symbol : {"RELIANCE", "HDFCBANK", "INFY", "TCS", "ICICIBANK", "SBIN"}) {
             if (ImGui::Selectable(symbol, state.symbol == symbol)) request_symbol(state, symbol);
         }
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::CollapsingHeader("Diagnostics", state.show_diagnostics ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+            state.show_diagnostics = true;
+            draw_diagnostics(state);
+        } else {
+            state.show_diagnostics = false;
+        }
+        ImGui::Spacing();
+        draw_saved_experiments(state);
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("##content", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
-        draw_screen(state);
+        if (ImGui::BeginTabBar("##workspace_tabs", ImGuiTabBarFlags_Reorderable)) {
+            const struct Tab { const char* label; Screen screen; } tabs[] = {
+                {"Chart", Screen::Chart},
+                {"Strategy Tester", Screen::StrategyTester},
+                {"Trades", Screen::Trades},
+                {"Research", Screen::Research},
+            };
+            for (const auto& tab : tabs) {
+                const ImGuiTabItemFlags flags = state.screen == tab.screen ? ImGuiTabItemFlags_SetSelected : 0;
+                if (ImGui::BeginTabItem(tab.label, nullptr, flags)) {
+                    state.screen = tab.screen;
+                    draw_screen(state);
+                    ImGui::EndTabItem();
+                }
+            }
+            ImGui::EndTabBar();
+        }
         ImGui::EndChild();
         ImGui::End();
         ImGui::Render();

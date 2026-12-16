@@ -573,6 +573,40 @@ def get_master(
     )
 
 
+def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Drop master rows whose (symbol, period_end_date, statement_type) is already stored.
+
+    A stored row only counts if it carries real figures (revenue or profit), so
+    filings that were previously saved empty are retried. Runs before any
+    download/parse, so skipped filings cost nothing.
+    """
+    if norm_df is None or len(norm_df) == 0:
+        return norm_df, 0
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+
+    st = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=st.clickhouse_host, port=st.clickhouse_port, username=st.clickhouse_user,
+        password=st.clickhouse_password, database=st.clickhouse_database,
+    )
+    periods = pd.to_datetime(norm_df["period_end_date"], dayfirst=True, errors="coerce").dt.date
+    valid = periods.dropna()
+    if valid.empty:
+        return norm_df, 0
+    rows = client.query(
+        "SELECT DISTINCT symbol, period_end_date, statement_type FROM quarterly_financials "
+        "WHERE period_end_date BETWEEN {lo:Date} AND {hi:Date} "
+        "AND (revenue_from_operations IS NOT NULL OR profit_loss_for_period IS NOT NULL)",
+        {"lo": valid.min(), "hi": valid.max()},
+    ).result_rows
+    existing = {(r[0], r[1], r[2]) for r in rows}
+    keys = list(zip(norm_df["symbol"], periods, norm_df["statement_type"], strict=True))
+    keep = [k not in existing for k in keys]
+    return norm_df[keep].reset_index(drop=True), len(keep) - sum(keep)
+
+
 @task(name="scrape-quarterly-master", retries=2, retry_delay_seconds=30)
 def scrape_quarterly_master_task(
     start_date: date,
@@ -733,6 +767,7 @@ def quarterly_financials_etl_flow(
     filter_audited: bool = False,
     output_base_path: str | None = None,
     load_to_clickhouse: bool = False,
+    skip_existing: bool = True,
 ) -> dict[str, Any]:
     """Complete ETL flow for NSE quarterly financial filings.
 
@@ -745,6 +780,7 @@ def quarterly_financials_etl_flow(
         filter_audited: Only keep audited filings if True.
         output_base_path: Base path for Parquet output.
         load_to_clickhouse: Whether to load records into ClickHouse.
+        skip_existing: Skip filings already stored with real figures (default True).
 
     Returns:
         Summary dictionary with record counts and output paths.
@@ -781,6 +817,11 @@ def quarterly_financials_etl_flow(
         )
         records_found = len(norm_df) if norm_df is not None else 0
         mlflow.log_metric("records_found", records_found)
+        skipped_existing = 0
+        if skip_existing:
+            norm_df, skipped_existing = filter_already_ingested(norm_df)
+            mlflow.log_metric("skipped_existing", skipped_existing)
+            logger.info("skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df))
 
         saved_files, index_to_path = download_quarterly_documents_task(norm_df=norm_df)
         mlflow.log_metric("documents_downloaded", len(saved_files))
@@ -810,6 +851,7 @@ def quarterly_financials_etl_flow(
             "end_date": str(ed),
             "symbol": symbol,
             "records_found": records_found,
+            "skipped_existing": skipped_existing,
             "documents_downloaded": len(saved_files),
             "records_parsed": len(merged_rows),
             "parquet_file": parquet_file,
