@@ -6,7 +6,6 @@ from datetime import date
 
 import polars as pl
 import pytest
-
 from champion.providers import (
     DATASETS,
     FinanceIndiaProvider,
