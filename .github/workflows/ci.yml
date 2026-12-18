@@ -50,7 +50,7 @@ jobs:
       - name: Cache Poetry dependencies
         uses: actions/cache@v4
         with:
-          path: ./.venv
+          path: ~/.cache/pypoetry
           key: poetry-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('poetry.lock') }}
           restore-keys: |
             poetry-${{ runner.os }}-py${{ matrix.python-version }}-
@@ -69,7 +69,9 @@ jobs:
 
       - name: Run MyPy (type check)
         run: |
-          poetry run mypy src/ --ignore-missing-imports || true
+          # Enforce the changed authentication surface; the full legacy tree is
+          # reported separately until its existing type debt is retired.
+          poetry run mypy src/champion/api/routers/auth.py src/champion/api/dependencies/__init__.py --ignore-missing-imports
 
       - name: Validate module imports
         run: |
@@ -177,7 +179,7 @@ jobs:
       - name: Cache Poetry dependencies
         uses: actions/cache@v4
         with:
-          path: ./.venv
+          path: ~/.cache/pypoetry
           key: poetry-${{ runner.os }}-py3.12-${{ hashFiles('poetry.lock') }}
           restore-keys: |
             poetry-${{ runner.os }}-py3.12-

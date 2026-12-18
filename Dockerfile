@@ -27,10 +27,10 @@ WORKDIR /app
 COPY pyproject.toml poetry.lock ./
 
 # Install poetry and dependencies
-RUN pip install --no-cache-dir poetry==1.7.1
+RUN pip install --no-cache-dir poetry==2.5.3
 
 RUN poetry config virtualenvs.create false && \
-    poetry install --no-dev --no-interaction --no-ansi 2>&1
+    poetry install --without dev --no-root --no-interaction --no-ansi 2>&1
 
 # Ensure critical packages are installed
 RUN pip install --no-cache-dir uvicorn fastapi typer

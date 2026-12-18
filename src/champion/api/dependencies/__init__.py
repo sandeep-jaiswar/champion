@@ -2,10 +2,11 @@
 
 import time
 
+import jwt
 import redis
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt.exceptions import PyJWTError
 
 from champion.api.config import APISettings, get_api_settings
 from champion.api.repositories import UserRepository
@@ -100,7 +101,7 @@ def verify_token(
         if username is None:
             raise credentials_exception
         token_data = TokenData(username=username)
-    except JWTError as e:
+    except PyJWTError as e:
         raise credentials_exception from e
 
     return token_data
