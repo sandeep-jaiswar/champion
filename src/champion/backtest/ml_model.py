@@ -18,9 +18,13 @@ import joblib
 import numpy as np
 import pandas as pd
 import polars as pl
-from scipy.stats import spearmanr
-from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor
-from sklearn.linear_model import Ridge
+from scipy.stats import norm, spearmanr
+from sklearn.ensemble import (
+    ExtraTreesRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
+)
+from sklearn.linear_model import LogisticRegression, Ridge
 
 from champion.backtest.engine import StrategyConfig, run_backtest, to_effective_dates
 
@@ -30,11 +34,22 @@ BASE_FACTOR_FEATURES = [
     "ret_6m",
     "ret_12m",
     "mom_12_1",
+    "mom_sharpe_6m",
+    "mom_sharpe_12_1",
+    "ret_pos_pct_6m",
     "dist_52w_high",
+    "dist_sma_200",
     "volatility_1y",
+    "downside_vol_1y",
+    "vol_ratio_20_252",
+    "max_ret_20d",
     "max_drawdown_1y",
     "above_sma_200",
     "avg_value_20d",
+    "amihud_illiq_20d",
+    "intraday_clv_20d",
+    "hl_range_20d",
+    "avg_trade_size_20d",
     "market_cap_cr",
     "roe_ttm",
     "operating_margin",
@@ -43,23 +58,32 @@ BASE_FACTOR_FEATURES = [
     "revenue_yoy",
     "profit_yoy",
     "eps_yoy",
+    "operating_leverage",
     "debt_to_equity",
     "earnings_yield",
     "pb",
     "promoter_pct",
     "promoter_chg_qoq",
     "deals_90d",
+    "quality_score",
+    "momentum_score",
 ]
 
 ENGINEERED_FEATURES = [
     *BASE_FACTOR_FEATURES,
     "has_fundamentals",
+    "quality_x_mom",
+    "smooth_mom",
 ]
 
 ENSEMBLE_WEIGHTS = {
-    "hgb": 0.45,
+    "reg_weight": 0.55,
+    "cls_weight": 0.45,
+    "hgb_reg": 0.45,
     "extra_trees": 0.35,
     "ridge": 0.20,
+    "hgb_cls": 0.65,
+    "logreg_cls": 0.35,
 }
 
 
@@ -70,14 +94,20 @@ class MLModelConfig:
     min_train_months: int = 24
     rolling_train_months: int = 60
     refit_every_months: int = 6
-    hgb_max_iter: int = 150
+    hgb_max_iter: int = 180
     hgb_max_depth: int = 4
-    hgb_learning_rate: float = 0.04
-    hgb_min_samples_leaf: int = 40
-    et_n_estimators: int = 120
-    et_max_depth: int = 6
-    et_min_samples_leaf: int = 30
-    ridge_alpha: float = 50.0
+    hgb_learning_rate: float = 0.035
+    hgb_min_samples_leaf: int = 50
+    hgb_l2_regularization: float = 5.0
+    hgb_max_features: float = 0.55
+    et_n_estimators: int = 180
+    et_max_depth: int = 7
+    et_min_samples_leaf: int = 35
+    et_max_features: float = 0.35
+    ridge_alpha: float = 400.0
+    cls_hgb_max_iter: int = 150
+    logreg_c: float = 0.05
+    top_quantile: float = 0.80
     random_state: int = 42
 
 
@@ -130,14 +160,18 @@ def prepare_cross_sectional_features(
         ranked_frames.append(work)
 
     out = pd.concat(ranked_frames, axis=0).sort_values(["as_of", "symbol"]).reset_index(drop=True)
+    out["quality_x_mom"] = np.clip(0.5 * out["quality_score"] + 0.5 * out["momentum_score"], -0.5, 0.5)
+    out["smooth_mom"] = np.clip(0.5 * out["mom_sharpe_12_1"] - 0.5 * out["max_ret_20d"], -0.5, 0.5)
     return out[["as_of", "symbol", *ENGINEERED_FEATURES]]
 
 
 def attach_forward_targets(
     features_df: pd.DataFrame,
     adjusted_prices: pd.DataFrame,
+    *,
+    top_quantile: float = 0.80,
 ) -> pd.DataFrame:
-    """Attach next-rebalance split-adjusted forward returns and cross-sectional ranks.
+    """Attach next-rebalance split-adjusted forward returns and cross-sectional targets.
 
     Uses the exact same next-trading-day fill convention as ``engine.py``:
     a signal at ``as_of[k]`` buys at ``effective[as_of[k]]`` close and exits at
@@ -145,9 +179,8 @@ def attach_forward_targets(
     """
     if features_df.empty:
         out = features_df.copy()
-        out["fwd_ret"] = np.nan
-        out["fwd_excess_ret"] = np.nan
-        out["fwd_rank"] = np.nan
+        for col in ("fwd_ret", "fwd_excess_ret", "fwd_rank", "fwd_norm", "fwd_top20"):
+            out[col] = np.nan
         return out
 
     trade_dates = [d.date() for d in adjusted_prices.index]
@@ -162,9 +195,8 @@ def attach_forward_targets(
         d_cur = as_ofs[k]
         sub = features_df[features_df["as_of"] == d_cur].copy()
         if k + 1 >= len(as_ofs) or d_cur not in effective or as_ofs[k + 1] not in effective:
-            sub["fwd_ret"] = np.nan
-            sub["fwd_excess_ret"] = np.nan
-            sub["fwd_rank"] = np.nan
+            for col in ("fwd_ret", "fwd_excess_ret", "fwd_rank", "fwd_norm", "fwd_top20"):
+                sub[col] = np.nan
             rows.append(sub)
             continue
 
@@ -189,16 +221,25 @@ def attach_forward_targets(
         med = sub["fwd_ret"].median()
         sub["fwd_excess_ret"] = sub["fwd_ret"] - med if pd.notna(med) else np.nan
         if sub["fwd_ret"].notna().sum() >= 5:
-            sub["fwd_rank"] = sub["fwd_ret"].rank(pct=True, method="average") - 0.5
+            pct = sub["fwd_ret"].rank(pct=True, method="average")
+            sub["fwd_rank"] = pct - 0.5
+            sub["fwd_norm"] = norm.ppf(pct.clip(0.005, 0.995))
+            sub["fwd_top20"] = np.where(pct.notna(), (pct >= top_quantile).astype(float), np.nan)
         else:
             sub["fwd_rank"] = np.nan
+            sub["fwd_norm"] = np.nan
+            sub["fwd_top20"] = np.nan
         rows.append(sub)
 
     return pd.concat(rows, axis=0).reset_index(drop=True)
 
 
+def _zscore(series: pd.Series) -> pd.Series:
+    return (series - series.mean()) / (series.std() + 1e-9)
+
+
 class MLAlphaRanker:
-    """Cross-sectional ensemble ranker (HistGradientBoosting + ExtraTrees + Ridge)."""
+    """Hybrid regression + top-quintile classification cross-sectional ensemble ranker."""
 
     def __init__(self, config: MLModelConfig | None = None) -> None:
         self.config = config or MLModelConfig()
@@ -208,20 +249,33 @@ class MLAlphaRanker:
             max_depth=self.config.hgb_max_depth,
             learning_rate=self.config.hgb_learning_rate,
             min_samples_leaf=self.config.hgb_min_samples_leaf,
-            l2_regularization=2.0,
+            l2_regularization=self.config.hgb_l2_regularization,
+            max_features=self.config.hgb_max_features,
             random_state=self.config.random_state,
         )
         self.extra_trees = ExtraTreesRegressor(
             n_estimators=self.config.et_n_estimators,
             max_depth=self.config.et_max_depth,
             min_samples_leaf=self.config.et_min_samples_leaf,
+            max_features=self.config.et_max_features,
             n_jobs=1,
             random_state=self.config.random_state,
         )
         self.ridge = Ridge(alpha=self.config.ridge_alpha)
+        self.cls_hgb = HistGradientBoostingClassifier(
+            max_iter=self.config.cls_hgb_max_iter,
+            max_depth=self.config.hgb_max_depth,
+            learning_rate=self.config.hgb_learning_rate,
+            min_samples_leaf=self.config.hgb_min_samples_leaf,
+            l2_regularization=self.config.hgb_l2_regularization,
+            max_features=self.config.hgb_max_features,
+            random_state=self.config.random_state,
+        )
+        self.logreg = LogisticRegression(C=self.config.logreg_c, max_iter=300)
+        self.has_classifier = False
         self.is_fitted = False
 
-    def fit(self, train_df: pd.DataFrame, target_col: str = "fwd_rank") -> MLAlphaRanker:
+    def fit(self, train_df: pd.DataFrame, target_col: str = "fwd_norm") -> MLAlphaRanker:
         clean = train_df.dropna(subset=[target_col])
         if len(clean) < 100:
             raise ValueError(f"Insufficient labeled rows ({len(clean)}) to train MLAlphaRanker")
@@ -230,6 +284,17 @@ class MLAlphaRanker:
         self.hgb.fit(X, y)
         self.extra_trees.fit(X, y)
         self.ridge.fit(X, y)
+
+        self.has_classifier = False
+        if "fwd_top20" in clean.columns:
+            cls_clean = clean.dropna(subset=["fwd_top20"])
+            if len(cls_clean) >= 100 and cls_clean["fwd_top20"].nunique() == 2:
+                X_cls = cls_clean[self.feature_cols].fillna(0.0).to_numpy(dtype=np.float64)
+                y_cls = cls_clean["fwd_top20"].to_numpy(dtype=int)
+                self.cls_hgb.fit(X_cls, y_cls)
+                self.logreg.fit(X_cls, y_cls)
+                self.has_classifier = True
+
         self.is_fitted = True
         return self
 
@@ -244,30 +309,54 @@ class MLAlphaRanker:
         p_hgb = pd.Series(self.hgb.predict(X), index=df.index)
         p_et = pd.Series(self.extra_trees.predict(X), index=df.index)
         p_ridge = pd.Series(self.ridge.predict(X), index=df.index)
+        p_chgb = (
+            pd.Series(self.cls_hgb.predict_proba(X)[:, 1], index=df.index)
+            if self.has_classifier
+            else None
+        )
+        p_lr = (
+            pd.Series(self.logreg.predict_proba(X)[:, 1], index=df.index)
+            if self.has_classifier
+            else None
+        )
 
         out = pd.Series(index=df.index, dtype=float)
         for _, grp_idx in df.groupby("as_of", sort=False).groups.items():
             idx = list(grp_idx)
-            z1 = (p_hgb.loc[idx] - p_hgb.loc[idx].mean()) / (p_hgb.loc[idx].std() + 1e-9)
-            z2 = (p_et.loc[idx] - p_et.loc[idx].mean()) / (p_et.loc[idx].std() + 1e-9)
-            z3 = (p_ridge.loc[idx] - p_ridge.loc[idx].mean()) / (p_ridge.loc[idx].std() + 1e-9)
-            blended = (
-                ENSEMBLE_WEIGHTS["hgb"] * z1
-                + ENSEMBLE_WEIGHTS["extra_trees"] * z2
-                + ENSEMBLE_WEIGHTS["ridge"] * z3
+            reg_z = (
+                ENSEMBLE_WEIGHTS["hgb_reg"] * _zscore(p_hgb.loc[idx])
+                + ENSEMBLE_WEIGHTS["extra_trees"] * _zscore(p_et.loc[idx])
+                + ENSEMBLE_WEIGHTS["ridge"] * _zscore(p_ridge.loc[idx])
             )
+            if p_chgb is not None and p_lr is not None:
+                cls_z = ENSEMBLE_WEIGHTS["hgb_cls"] * _zscore(p_chgb.loc[idx]) + ENSEMBLE_WEIGHTS[
+                    "logreg_cls"
+                ] * _zscore(p_lr.loc[idx])
+                blended = (
+                    ENSEMBLE_WEIGHTS["reg_weight"] * reg_z + ENSEMBLE_WEIGHTS["cls_weight"] * cls_z
+                )
+            else:
+                blended = reg_z
             out.loc[idx] = blended.rank(pct=True, method="average") * 100.0
         return out
 
     def feature_importances(self) -> pd.DataFrame:
-        """Combined normalized feature importance across ExtraTrees and Ridge."""
+        """Combined normalized feature importance across ExtraTrees, Ridge, and LogReg."""
         if not self.is_fitted:
-            return pd.DataFrame(columns=["feature", "importance", "et_importance", "ridge_coef"])
+            return pd.DataFrame(
+                columns=["feature", "importance", "et_importance", "ridge_coef", "logreg_coef"]
+            )
         et_imp = np.asarray(self.extra_trees.feature_importances_, dtype=float)
         et_norm = et_imp / (et_imp.sum() + 1e-12)
         ridge_coef = np.asarray(self.ridge.coef_, dtype=float)
         ridge_norm = np.abs(ridge_coef) / (np.abs(ridge_coef).sum() + 1e-12)
-        combined = 0.6 * et_norm + 0.4 * ridge_norm
+        if self.has_classifier:
+            lr_coef = np.asarray(self.logreg.coef_[0], dtype=float)
+            lr_norm = np.abs(lr_coef) / (np.abs(lr_coef).sum() + 1e-12)
+            combined = 0.50 * et_norm + 0.25 * ridge_norm + 0.25 * lr_norm
+        else:
+            lr_coef = np.zeros_like(ridge_coef)
+            combined = 0.60 * et_norm + 0.40 * ridge_norm
         return (
             pd.DataFrame(
                 {
@@ -275,6 +364,7 @@ class MLAlphaRanker:
                     "importance": combined,
                     "et_importance": et_norm,
                     "ridge_coef": ridge_coef,
+                    "logreg_coef": lr_coef,
                 }
             )
             .sort_values("importance", ascending=False)
@@ -323,7 +413,7 @@ def score_walk_forward(
     """
     cfg = config or MLModelConfig()
     feats = prepare_cross_sectional_features(history)
-    panel = attach_forward_targets(feats, adjusted_prices)
+    panel = attach_forward_targets(feats, adjusted_prices, top_quantile=cfg.top_quantile)
     dates = sorted(panel["as_of"].unique())
     if len(dates) <= cfg.min_train_months + 1:
         raise ValueError(
@@ -346,7 +436,7 @@ def score_walk_forward(
             cutoff_idx = max(0, idx - 1)
             start_idx = max(0, cutoff_idx - cfg.rolling_train_months)
             train_dates = set(dates[start_idx:cutoff_idx])
-            train_slice = panel[panel["as_of"].isin(train_dates) & panel["fwd_rank"].notna()]
+            train_slice = panel[panel["as_of"].isin(train_dates) & panel["fwd_norm"].notna()]
             if len(train_slice) >= 200:
                 model = MLAlphaRanker(cfg).fit(train_slice)
                 steps_since_fit = 0
@@ -365,9 +455,9 @@ def score_walk_forward(
     ic_stats = _rank_ic_stats(scored_all)
 
     # Fit final production model on the most recent rolling window of all labeled dates
-    labeled_dates = sorted(panel.dropna(subset=["fwd_rank"])["as_of"].unique())
+    labeled_dates = sorted(panel.dropna(subset=["fwd_norm"])["as_of"].unique())
     prod_dates = set(labeled_dates[-cfg.rolling_train_months :])
-    prod_train = panel[panel["as_of"].isin(prod_dates) & panel["fwd_rank"].notna()]
+    prod_train = panel[panel["as_of"].isin(prod_dates) & panel["fwd_norm"].notna()]
     final_model = MLAlphaRanker(cfg).fit(prod_train)
 
     return _merge_scores_into_history(history, scored_all), final_model, ic_stats
@@ -379,6 +469,7 @@ def train_and_evaluate_split(
     *,
     train_end: date = date(2021, 12, 31),
     top_n: int = 20,
+    hold_buffer: float = 1.0,
     config: MLModelConfig | None = None,
 ) -> dict[str, Any]:
     """Strict train/test split: train on ``as_of <= train_end``, test out-of-sample after.
@@ -388,7 +479,7 @@ def train_and_evaluate_split(
     """
     cfg = config or MLModelConfig()
     feats = prepare_cross_sectional_features(history)
-    panel = attach_forward_targets(feats, adjusted_prices)
+    panel = attach_forward_targets(feats, adjusted_prices, top_quantile=cfg.top_quantile)
 
     dates = sorted(panel["as_of"].unique())
     train_dates_all = [d for d in dates if d <= train_end]
@@ -400,7 +491,7 @@ def train_and_evaluate_split(
 
     # Purge the final training date whose forward return crosses into the OOS window
     purged_train_dates = set(train_dates_all[:-1])
-    train_df = panel[panel["as_of"].isin(purged_train_dates) & panel["fwd_rank"].notna()]
+    train_df = panel[panel["as_of"].isin(purged_train_dates) & panel["fwd_norm"].notna()]
     oos_df = panel[panel["as_of"].isin(oos_dates)].copy()
 
     split_model = MLAlphaRanker(cfg).fit(train_df)
@@ -424,6 +515,7 @@ def train_and_evaluate_split(
             start=oos_start,
             end=oos_end,
             every_months=1,
+            hold_buffer=hold_buffer,
         )
         res = run_backtest(oos_history, adjusted_prices, bt_cfg, baseline_draws=200)
         comparison[style] = res.stats

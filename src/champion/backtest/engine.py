@@ -47,6 +47,7 @@ class StrategyConfig:
     risk_free_rate: float = 0.06
     exclude_suspect_prices: bool = True
     above_sma_200: bool = False
+    hold_buffer: float = 1.0
 
     def validate(self) -> None:
         if self.style not in STYLES:
@@ -57,6 +58,8 @@ class StrategyConfig:
             raise ValueError("start must precede end")
         if self.every_months not in (1, 2, 3, 6, 12):
             raise ValueError("every_months must be one of 1, 2, 3, 6, 12")
+        if self.hold_buffer < 1.0 or self.hold_buffer > 5.0:
+            raise ValueError("hold_buffer must be between 1.0 and 5.0")
 
 
 @dataclass
@@ -85,16 +88,51 @@ def eligible(history: pl.DataFrame, config: StrategyConfig) -> pl.DataFrame:
 
 
 def select_picks(history: pl.DataFrame, config: StrategyConfig) -> pl.DataFrame:
-    """Top-N per rebalance date by the style score, ties broken alphabetically."""
+    """Top-N per rebalance date by the style score, with optional rank-buffer hysteresis."""
     score = STYLES[config.style]
-    pool = eligible(history, config)
-    return (
-        pool.sort(["as_of", score, "symbol"], descending=[False, True, False])
-        .group_by("as_of", maintain_order=True)
-        .head(config.top_n)
-        .with_columns(pl.col(score).alias("score"))
-        .with_columns(pl.col("score").rank("ordinal", descending=True).over("as_of").alias("rank"))
-        .select("as_of", "symbol", "rank", "score")
+    pool = eligible(history, config).sort(["as_of", score, "symbol"], descending=[False, True, False])
+    if config.hold_buffer <= 1.0:
+        return (
+            pool.group_by(["as_of"], maintain_order=True)
+            .head(config.top_n)
+            .with_columns(pl.col(score).alias("score"))
+            .with_columns(
+                pl.col("score").rank("ordinal", descending=True).over("as_of").alias("rank")
+            )
+            .select("as_of", "symbol", "rank", "score")
+        )
+
+    max_hold_rank = max(config.top_n, int(round(config.top_n * config.hold_buffer)))
+    held_prev: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    for (as_of,), grp in pool.group_by(["as_of"], maintain_order=True):
+        syms = grp["symbol"].to_list()
+        scores = grp[score].to_list()
+        kept: list[tuple[str, float]] = []
+        for idx, (sym, sc) in enumerate(zip(syms, scores, strict=True)):
+            if sym in held_prev and idx < max_hold_rank and len(kept) < config.top_n:
+                kept.append((sym, float(sc)))
+        kept_set = {s for s, _ in kept}
+        for sym, sc in zip(syms, scores, strict=True):
+            if len(kept) >= config.top_n:
+                break
+            if sym not in kept_set:
+                kept.append((sym, float(sc)))
+                kept_set.add(sym)
+        # Re-order selected portfolio by score descending (ties by symbol) for stable ranking
+        kept.sort(key=lambda item: (-item[1], item[0]))
+        held_prev = kept_set
+        for rank_idx, (sym, sc) in enumerate(kept, start=1):
+            rows.append({"as_of": as_of, "symbol": sym, "rank": rank_idx, "score": sc})
+
+    if not rows:
+        return pl.DataFrame(
+            schema={"as_of": pl.Date, "symbol": pl.String, "rank": pl.UInt32, "score": pl.Float64}
+        )
+    return pl.DataFrame(rows).with_columns(
+        pl.col("as_of").cast(pl.Date),
+        pl.col("rank").cast(pl.UInt32),
+        pl.col("score").cast(pl.Float64),
     )
 
 
@@ -114,7 +152,7 @@ def _weights_table(
     picks: pl.DataFrame, effective: dict[date, date], columns: list[str]
 ) -> pd.DataFrame:
     rows: dict[pd.Timestamp, dict[str, float]] = {}
-    for as_of, group in picks.group_by("as_of"):
+    for as_of, group in picks.group_by(["as_of"]):
         key = as_of[0] if isinstance(as_of, tuple) else as_of
         if key not in effective:
             continue
@@ -199,7 +237,7 @@ def average_turnover(picks: pl.DataFrame) -> float:
     """Mean one-way turnover per rebalance (share of the book replaced)."""
     prev: set[str] | None = None
     values = []
-    for _, group in picks.sort("as_of").group_by("as_of", maintain_order=True):
+    for _, group in picks.sort("as_of").group_by(["as_of"], maintain_order=True):
         current = set(group["symbol"].to_list())
         if prev is not None:
             values.append(1 - len(current & prev) / max(len(current), 1))
@@ -244,7 +282,7 @@ def random_baseline(
     columns = {c: i for i, c in enumerate(prices.columns)}
     strategy_by_date = {
         k[0] if isinstance(k, tuple) else k: g["symbol"].to_list()
-        for k, g in picks.group_by("as_of")
+        for k, g in picks.group_by(["as_of"])
     }
     years = max((stamps[-1] - stamps[0]).days / 365.25, 1e-9)
 
@@ -369,9 +407,10 @@ def run_backtest(
         distinct_names_held=float(len(held)),
     )
     if baseline_draws > 0:
+        clipped_prices = adjusted_prices.loc[: pd.Timestamp(config.end)]
         stats.update(
             random_baseline(
-                history, adjusted_prices, config, picks, effective, draws=baseline_draws
+                history, clipped_prices, config, picks, effective, draws=baseline_draws
             )
         )
     notes = [

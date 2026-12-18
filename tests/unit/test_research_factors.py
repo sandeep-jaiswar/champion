@@ -286,3 +286,24 @@ def test_value_score_needs_both_measures() -> None:
     )
     out = add_scores(frame).sort("symbol")
     assert out["value_score"][0] is None
+
+
+def test_price_factors_microstructure_and_operating_leverage() -> None:
+    close = [100.0 + i * 0.5 + (i % 3) * 0.2 for i in range(260)]
+    high = [c + 2.0 for c in close]
+    low = [c - 1.0 for c in close]
+    trades = [1000] * 260
+    value = [2e7] * 260
+    out = price_factors("X", _days(260), close, value, high=high, low=low, num_trades=trades)
+    assert out["mom_sharpe_6m"] > 0
+    assert out["mom_sharpe_12_1"] > 0
+    assert 0.5 < out["ret_pos_pct_6m"] <= 1.0
+    assert out["dist_sma_200"] > 0
+    assert out["max_ret_20d"] > 0
+    assert out["amihud_illiq_20d"] > 0
+    assert 0.0 <= out["intraday_clv_20d"] <= 1.0
+    assert out["hl_range_20d"] > 0
+    assert out["avg_trade_size_20d"] == pytest.approx(2e4)
+
+    fund = fundamental_factors("X", _year(), close=100.0, as_of=AS_OF)
+    assert fund["operating_leverage"] == pytest.approx(fund["profit_yoy"] - fund["revenue_yoy"])

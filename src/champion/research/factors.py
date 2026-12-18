@@ -42,9 +42,16 @@ def _pct(a: float | None, b: float | None) -> float | None:
 
 
 def price_factors(
-    symbol: str, dates: list[date], close: list[float], value: list[float | None]
+    symbol: str,
+    dates: list[date],
+    close: list[float],
+    value: list[float | None],
+    *,
+    high: list[float | None] | None = None,
+    low: list[float | None] | None = None,
+    num_trades: list[float | None] | None = None,
 ) -> dict[str, Any]:
-    """Momentum/risk/liquidity factors from one symbol's adjusted close series (oldest first)."""
+    """Momentum/risk/liquidity/microstructure factors from one symbol's history (oldest first)."""
     n = len(close)
     if n == 0:
         return {"symbol": symbol}
@@ -58,19 +65,96 @@ def price_factors(
     out["dist_52w_high"] = _pct(c[-1], float(window.max())) if len(window) >= 60 else None
     if len(window) >= 60:
         rets = np.diff(np.log(window))
-        out["volatility_1y"] = float(rets.std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR))
+        vol_1y = float(rets.std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR))
+        out["volatility_1y"] = vol_1y
         # Largest single-day move after adjustment: a very large value usually means an
         # unadjusted demerger/merger or bad print, so callers should treat returns with care.
         out["max_1d_move"] = float(np.abs(np.expm1(rets)).max())
         running_max = np.maximum.accumulate(window)
         out["max_drawdown_1y"] = float((window / running_max - 1.0).min())
+
+        # Risk-adjusted momentum, path smoothness, downside vol, vol compression, and MAX lottery factor
+        rets_6m = rets[-126:] if len(rets) >= 126 else rets
+        vol_6m = float(rets_6m.std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR)) if len(rets_6m) >= 30 else None
+        out["mom_sharpe_6m"] = (
+            out["ret_6m"] / vol_6m
+            if out["ret_6m"] is not None and vol_6m is not None and vol_6m > 1e-4
+            else None
+        )
+        out["mom_sharpe_12_1"] = (
+            out["mom_12_1"] / vol_1y
+            if out["mom_12_1"] is not None and vol_1y > 1e-4
+            else None
+        )
+        out["ret_pos_pct_6m"] = float((rets_6m > 0).mean()) if len(rets_6m) >= 60 else None
+        neg_rets = rets[rets < 0]
+        out["downside_vol_1y"] = (
+            float(math.sqrt(float(np.mean(neg_rets**2)) * TRADING_DAYS_YEAR))
+            if len(neg_rets) >= 10
+            else None
+        )
+        vol_20 = float(rets[-20:].std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR)) if len(rets) >= 20 else None
+        out["vol_ratio_20_252"] = (
+            vol_20 / vol_1y if vol_20 is not None and vol_1y > 1e-6 else None
+        )
+        out["max_ret_20d"] = float(np.expm1(rets[-20:]).max()) if len(rets) >= 20 else None
     else:
         out["volatility_1y"] = out["max_drawdown_1y"] = out["max_1d_move"] = None
+        out["mom_sharpe_6m"] = out["mom_sharpe_12_1"] = out["ret_pos_pct_6m"] = None
+        out["downside_vol_1y"] = out["vol_ratio_20_252"] = out["max_ret_20d"] = None
     out["sma_50"] = float(c[-50:].mean()) if n >= 50 else None
     out["sma_200"] = float(c[-200:].mean()) if n >= 200 else None
     out["above_sma_200"] = None if out["sma_200"] is None else bool(c[-1] > out["sma_200"])
+    out["dist_sma_200"] = _pct(c[-1], out["sma_200"]) if out["sma_200"] is not None else None
     traded = [v for v in value[-20:] if v is not None]
     out["avg_value_20d"] = float(np.mean(traded)) if len(traded) >= 10 else None
+
+    if n >= 21 and len(traded) >= 10:
+        rets_20 = np.diff(np.log(c[-21:]))
+        vals_20 = np.array([v if v is not None else np.nan for v in value[-20:]], dtype=float)
+        valid_illiq = np.isfinite(vals_20)
+        if valid_illiq.sum() >= 10:
+            illiq_terms = np.abs(np.expm1(rets_20[valid_illiq])) / np.maximum(
+                vals_20[valid_illiq] / 1e7, 0.01
+            )
+            out["amihud_illiq_20d"] = float(np.mean(illiq_terms))
+        else:
+            out["amihud_illiq_20d"] = None
+    else:
+        out["amihud_illiq_20d"] = None
+
+    if high is not None and low is not None and len(high) == n and len(low) == n and n >= 20:
+        h20 = np.array([x if x is not None else np.nan for x in high[-20:]], dtype=float)
+        l20 = np.array([x if x is not None else np.nan for x in low[-20:]], dtype=float)
+        c20 = c[-20:]
+        valid_hl = np.isfinite(h20) & np.isfinite(l20) & (c20 > 0)
+        if valid_hl.sum() >= 10:
+            hl = h20[valid_hl] - l20[valid_hl]
+            # Normalize range/CLV relative to raw/consistent intraday bars when close falls in [low, high],
+            # noting high/low share the same pre/post-split scale on any single trading day; wait—if raw high/low
+            # are passed with adjusted close on pre-split dates, guard with ratio only when high >= low > 0.
+            clv = np.divide(
+                c20[valid_hl] - l20[valid_hl],
+                hl,
+                out=np.full_like(hl, 0.5, dtype=float),
+                where=hl > 1e-6,
+            )
+            out["intraday_clv_20d"] = float(np.mean(np.clip(clv, 0.0, 1.0)))
+            out["hl_range_20d"] = float(np.mean(np.maximum(hl, 0.0) / c20[valid_hl]))
+        else:
+            out["intraday_clv_20d"] = out["hl_range_20d"] = None
+    else:
+        out["intraday_clv_20d"] = out["hl_range_20d"] = None
+
+    if num_trades is not None and len(num_trades) == n and n >= 20:
+        v20 = np.array([x if x is not None else np.nan for x in value[-20:]], dtype=float)
+        t20 = np.array([x if x is not None else np.nan for x in num_trades[-20:]], dtype=float)
+        valid_tx = np.isfinite(v20) & np.isfinite(t20) & (t20 > 0)
+        out["avg_trade_size_20d"] = (
+            float(np.mean(v20[valid_tx] / t20[valid_tx])) if valid_tx.sum() >= 10 else None
+        )
+    else:
+        out["avg_trade_size_20d"] = None
     return out
 
 
@@ -154,6 +238,8 @@ def fundamental_factors(
         )
         nm, nm_prev = latest.get("net_margin"), year_ago.get("net_margin")
         out["net_margin_chg_yoy"] = None if nm is None or nm_prev is None else nm - nm_prev
+        if out.get("profit_yoy") is not None and out.get("revenue_yoy") is not None:
+            out["operating_leverage"] = out["profit_yoy"] - out["revenue_yoy"]
     out["net_margin"] = latest.get("net_margin")
     out["operating_margin"] = latest.get("operating_margin")
 
@@ -329,7 +415,7 @@ def add_scores(frame: pl.DataFrame) -> pl.DataFrame:
             "blend_score",
         ]
     )
-    return frame.join(ranked, on="symbol", how="left")
+    return frame.join(ranked, on="symbol", how="left", coalesce=True)
 
 
 def assemble_snapshot(

@@ -111,3 +111,6 @@ def test_train_and_evaluate_split_runs_oos_comparison() -> None:
     assert set(report["comparison"]) == {"ml_alpha", "blend", "quality", "value", "momentum"}
     assert report["oos_ic"]["mean_rank_ic"] > 0.1
     assert report["ml_result"] is not None
+    assert report["split_model"].has_classifier is True
+    fi = report["split_model"].feature_importances()
+    assert "logreg_coef" in fi.columns

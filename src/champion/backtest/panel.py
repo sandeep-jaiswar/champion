@@ -50,16 +50,18 @@ def _hash_files(*paths: Path) -> str:
 
 
 def code_version() -> str:
-    """Changes whenever factor or adjustment logic changes, invalidating caches."""
-    return _hash_files(Path(factors.__file__), Path(adjustments.__file__))
+    """Changes whenever factor, adjustment, or panel logic changes, invalidating caches."""
+    return _hash_files(Path(factors.__file__), Path(adjustments.__file__), Path(__file__))
 
 
 def load_price_panel(client: Any, start: date, end: date) -> PricePanel:
     """Adjusted + raw daily closes for NSE EQ-series stocks."""
     lo = start - timedelta(days=HISTORY_DAYS)
     frame = client.query_df(
-        "SELECT TckrSymb AS symbol, TradDt AS trade_date, argMax(ClsPric, ingest_time) AS close, "
-        "argMax(TtlTrfVal, ingest_time) AS value, argMax(ISIN, ingest_time) AS isin "
+        "SELECT TckrSymb AS symbol, TradDt AS trade_date, "
+        "argMax(HghPric, ingest_time) AS high, argMax(LwPric, ingest_time) AS low, "
+        "argMax(ClsPric, ingest_time) AS close, argMax(TtlTrfVal, ingest_time) AS value, "
+        "argMax(TtlNbOfTxsExctd, ingest_time) AS trades, argMax(ISIN, ingest_time) AS isin "
         "FROM normalized_equity_ohlc WHERE SctySrs = 'EQ' AND ClsPric IS NOT NULL AND ClsPric > 0 "
         "AND TradDt BETWEEN {lo:Date} AND {hi:Date} GROUP BY TckrSymb, TradDt",
         parameters={"lo": lo, "hi": end},
@@ -89,10 +91,18 @@ def load_price_panel(client: Any, start: date, end: date) -> PricePanel:
     adjusted, report = adjustments.apply_adjustments(
         px.select("symbol", "trade_date", "close"), events
     )
-    px = px.sort(["symbol", "trade_date"]).join(
-        adjusted.select("symbol", "trade_date", "adj_close"),
-        on=["symbol", "trade_date"],
-        how="left",
+    px = (
+        px.sort(["symbol", "trade_date"])
+        .join(
+            adjusted.select("symbol", "trade_date", "adj_close"),
+            on=["symbol", "trade_date"],
+            how="left",
+            coalesce=True,
+        )
+        .with_columns(
+            (pl.col("high") * (pl.col("adj_close") / pl.col("close"))).alias("adj_high"),
+            (pl.col("low") * (pl.col("adj_close") / pl.col("close"))).alias("adj_low"),
+        )
     )
     series: dict[str, dict[str, Any]] = {}
     for keys, g in px.group_by(["symbol"], maintain_order=True):
@@ -100,7 +110,10 @@ def load_price_panel(client: Any, start: date, end: date) -> PricePanel:
             "dates": g["trade_date"].to_list(),
             "adj": g["adj_close"].to_numpy(),
             "raw": g["close"].to_numpy(),
+            "high": g["adj_high"].to_list(),
+            "low": g["adj_low"].to_list(),
             "value": g["value"].to_list(),
+            "trades": g["trades"].to_list(),
         }
     wide = (
         px.select("symbol", "trade_date", "adj_close")
@@ -184,7 +197,13 @@ def snapshot_at(
             continue  # did not trade that day: cannot be ranked
         lo = max(0, idx - 300)
         rec = factors.price_factors(
-            symbol, s["dates"][lo:idx], s["adj"][lo:idx].tolist(), s["value"][lo:idx]
+            symbol,
+            s["dates"][lo:idx],
+            s["adj"][lo:idx].tolist(),
+            s["value"][lo:idx],
+            high=s["high"][lo:idx] if "high" in s else None,
+            low=s["low"][lo:idx] if "low" in s else None,
+            num_trades=s["trades"][lo:idx] if "trades" in s else None,
         )
         rec["is_equity"] = True
         prices.append(rec)

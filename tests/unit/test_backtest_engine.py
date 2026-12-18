@@ -159,3 +159,34 @@ def test_yearly_returns_are_calendar_year_compounded() -> None:
     assert y.loc[2024, "strategy"] == pytest.approx(0.10)
     assert y.loc[2025, "strategy"] == pytest.approx(99 / 110 - 1)
     assert (y["benchmark"] == 0).all()
+
+
+def test_hold_buffer_reduces_turnover_by_retaining_held_ranks() -> None:
+    d1, d2 = date(2024, 1, 31), date(2024, 2, 29)
+    history = pl.DataFrame(
+        {
+            "as_of": [d1] * 5 + [d2] * 5,
+            "symbol": ["A", "B", "C", "D", "E"] * 2,
+            "in_universe": [True] * 10,
+            "max_1d_move": [0.05] * 10,
+            "blend_score": [100.0, 90.0, 50.0, 40.0, 30.0, 60.0, 55.0, 95.0, 92.0, 30.0],
+        }
+    )
+    no_buf = select_picks(history, StrategyConfig(style="blend", top_n=2, start=d1, end=d2))
+    buf = select_picks(
+        history, StrategyConfig(style="blend", top_n=2, start=d1, end=d2, hold_buffer=2.0)
+    )
+    assert set(no_buf.filter(pl.col("as_of") == d2)["symbol"].to_list()) == {"C", "D"}
+    assert set(buf.filter(pl.col("as_of") == d2)["symbol"].to_list()) == {"A", "B"}
+    assert average_turnover(buf) < average_turnover(no_buf)
+
+
+def test_random_baseline_respects_config_end_cutoff() -> None:
+    history, prices = _world(informative=True, n_days=500, n_syms=25)
+    mid_end = prices.index[250].date()
+    sub_cfg = StrategyConfig(style="blend", top_n=5, start=date(2024, 1, 1), end=mid_end)
+    res = run_backtest(history, prices, sub_cfg, baseline_draws=50)
+    # Without clipping, strategy_cagr_same_arithmetic diluted return across future post-end days
+    assert res.stats["strategy_cagr_same_arithmetic"] == pytest.approx(
+        res.stats["gross_cagr"], abs=0.08
+    )

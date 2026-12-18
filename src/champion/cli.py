@@ -223,6 +223,9 @@ def research_backtest(
     every_months: int = typer.Option(1, help="Rebalance every N months (1, 2, 3, 6, 12)"),
     capital: float = typer.Option(10_000_000.0, help="Starting capital, INR"),
     above_sma_200: bool = typer.Option(False, help="Only buy names above their 200-day average"),
+    hold_buffer: float = typer.Option(
+        1.0, help="Rank-buffer hysteresis multiplier (e.g. 1.5 keeps held names in top 1.5xN)"
+    ),
     tracking_uri: str | None = typer.Option(
         None, help="MLflow URI (default: local server if up, else ./mlruns)"
     ),
@@ -263,6 +266,7 @@ def research_backtest(
         every_months=every_months,
         initial_capital=capital,
         above_sma_200=above_sma_200,
+        hold_buffer=hold_buffer,
     )
     try:
         cfg.validate()
@@ -348,6 +352,9 @@ def research_train(
         "2021-12-31", help="Cutoff date for strict train/test OOS split (YYYY-MM-DD)"
     ),
     top_n: int = typer.Option(20, help="Number of stocks held, equal-weighted"),
+    hold_buffer: float = typer.Option(
+        1.0, help="Rank-buffer hysteresis multiplier (e.g. 1.5 keeps held names in top 1.5xN)"
+    ),
     out_dir: str = typer.Option("data/models", help="Directory for trained model artifacts"),
     tracking_uri: str | None = typer.Option(
         None, help="MLflow URI (default: local server if up, else ./mlruns)"
@@ -393,7 +400,7 @@ def research_train(
 
     typer.echo(f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})...")
     split_report = train_and_evaluate_split(
-        history, prices.adjusted_wide, train_end=train_end_dt, top_n=top_n
+        history, prices.adjusted_wide, train_end=train_end_dt, top_n=top_n, hold_buffer=hold_buffer
     )
 
     pct = lambda v: f"{v * 100:,.1f}%"  # noqa: E731
@@ -424,7 +431,9 @@ def research_train(
 
     typer.echo("Running full walk-forward ML backtest & fitting production model...")
     history_scored, prod_model, wf_ic = score_walk_forward(history, prices.adjusted_wide)
-    wf_cfg = StrategyConfig(style="ml_alpha", top_n=top_n, start=start_dt, end=end_dt)
+    wf_cfg = StrategyConfig(
+        style="ml_alpha", top_n=top_n, start=start_dt, end=end_dt, hold_buffer=hold_buffer
+    )
     wf_result = run_backtest(history_scored, prices.adjusted_wide, wf_cfg, costs)
 
     wf_st = wf_result.stats
@@ -450,8 +459,14 @@ def research_train(
     fi_table.add_column("Feature")
     fi_table.add_column("Importance", justify="right")
     fi_table.add_column("Ridge Coef", justify="right")
+    fi_table.add_column("LogReg Coef", justify="right")
     for _, row in fi.iterrows():
-        fi_table.add_row(row["feature"], f"{row['importance']:.3f}", f"{row['ridge_coef']:+.4f}")
+        fi_table.add_row(
+            row["feature"],
+            f"{row['importance']:.3f}",
+            f"{row['ridge_coef']:+.4f}",
+            f"{row.get('logreg_coef', 0.0):+.4f}",
+        )
     Console().print(fi_table)
 
     if not no_mlflow:
