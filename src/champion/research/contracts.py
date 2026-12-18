@@ -7,7 +7,7 @@ model providers belong behind the service protocol, not in the HTTP router.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Generic, Protocol, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -88,6 +88,38 @@ class IndexRecord(BaseModel):
     weight: float | None = None
 
 
+class ScreenRecord(BaseModel):
+    """One ranked row of a factor screen. Scores are 0-100 percentile ranks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str
+    company_name: str | None = None
+    sector: str | None = None
+    as_of: date | None = None
+    close: float | None = None
+    market_cap_cr: float | None = None
+    pe_ttm: float | None = None
+    pb: float | None = None
+    roe_ttm: float | None = None
+    revenue_yoy: float | None = None
+    profit_yoy: float | None = None
+    net_margin: float | None = None
+    ret_6m: float | None = None
+    ret_12m: float | None = None
+    dist_52w_high: float | None = None
+    volatility_1y: float | None = None
+    max_drawdown_1y: float | None = None
+    promoter_chg_qoq: float | None = None
+    quality_score: float | None = None
+    value_score: float | None = None
+    momentum_score: float | None = None
+    blend_score: float | None = None
+    rank_score: float | None = None
+    statement_basis: str | None = None
+    quarters_contiguous: int | None = None
+
+
 class ResearchEnvelope(BaseModel, Generic[T]):
     model_config = ConfigDict(extra="forbid")
 
@@ -138,6 +170,11 @@ class ResearchService(Protocol):
         ...
 
     def list_indices(self, limit: int) -> ResearchPayload[list[IndexRecord]]:
+        ...
+
+    def screen_stocks(
+        self, style: str, filters: dict[str, Any], limit: int
+    ) -> ResearchPayload[list[ScreenRecord]]:
         ...
 
     def get_index_constituents(

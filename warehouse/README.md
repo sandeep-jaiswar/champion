@@ -626,4 +626,4 @@ To customize ClickHouse settings:
 - [ClickHouse SQL Reference](https://clickhouse.com/docs/en/sql-reference/)
 - [MergeTree Engine](https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/mergetree)
 - [ReplacingMergeTree Engine](https://clickhouse.com/docs/en/engines/table-engines/mergetree-family/replacingmergetree)
-- Champion Data Platform Architecture: `docs/architecture/data-platform.md`
+- Champion Data Platform Architecture: `docs/01_architecture/data_platform_detailed.md`

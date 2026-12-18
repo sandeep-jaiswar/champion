@@ -8,19 +8,19 @@
 
 This blueprint ties together the architecture suite:
 
-- [compute-strategy.md](./compute-strategy.md) for determinism implementation details
-- [data-flow.md](./data-flow.md) for end-to-end data movement
-- [feature-store.md](./feature-store.md) for offline/online serving patterns
+- [compute-strategy.md](./compute_strategy.md) for determinism implementation details
+- [data-flow.md](./data_flow.md) for end-to-end data movement
+- [feature-store.md](./feature_store.md) for offline/online serving patterns
 - [observability.md](./observability.md) for metrics, logs, and traces
 - [security.md](./security.md) for KMS, ACLs, and audit implementation
-- [storage-strategy.md](./storage-strategy.md) for storage layer details
+- [storage-strategy.md](./storage_strategy.md) for storage layer details
 
 ## Core Principles
 
-- **Log-centric:** Kafka is the system of movement; storage systems are sinks (see [data-flow.md](./data-flow.md)).
+- **Log-centric:** Kafka is the system of movement; storage systems are sinks (see [data-flow.md](./data_flow.md)).
 - **Schema-first:** Avro contracts define topics; code aligns to schemas (see [security.md](./security.md) for governance).
-- **Immutability:** Corrections are new events; no in-place mutation downstream (see [storage-strategy.md](./storage-strategy.md)).
-- **Determinism:** Streaming and batch produce the same outputs for identical inputs (see [compute-strategy.md](./compute-strategy.md)).
+- **Immutability:** Corrections are new events; no in-place mutation downstream (see [storage-strategy.md](./storage_strategy.md)).
+- **Determinism:** Streaming and batch produce the same outputs for identical inputs (see [compute-strategy.md](./compute_strategy.md)).
 - **Clear ownership:** Each domain owns its topics, schemas, and SLAs.
 
 ## Technology Stack (Uber-inspired)
@@ -57,10 +57,10 @@ This blueprint ties together the architecture suite:
 
 ## Cost and Correctness Controls
 
-- Compaction and clustering policies on Hudi to balance cost and query latency (see [storage-strategy.md](./storage-strategy.md)).
+- Compaction and clustering policies on Hudi to balance cost and query latency (see [storage-strategy.md](./storage_strategy.md)).
 - TTL/retention per topic class; avoid topic deletion—use versions.
 - DQ gates at domain boundaries; fail fast on contract violations (see [observability.md](./observability.md)).
-- Backfill playbooks and deterministic replay from Bronze (see [compute-strategy.md](./compute-strategy.md) and [security.md](./security.md) for recovery strategies).
+- Backfill playbooks and deterministic replay from Bronze (see [compute-strategy.md](./compute_strategy.md) and [security.md](./security.md) for recovery strategies).
 
 ## Observability Hooks
 

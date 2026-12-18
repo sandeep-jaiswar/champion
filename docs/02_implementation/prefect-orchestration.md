@@ -1,310 +1,60 @@
-# Prefect Orchestration Implementation Summary
+# Prefect orchestration
 
-## Overview
+Every ingestion and research load is a Prefect `@flow`. All of them are registered in one
+place, `src/champion/orchestration/deployments.py` (`INGESTION_FLOWS`), which holds the
+deployment name, cron schedule (Asia/Kolkata), parameters and tags.
 
-Successfully implemented a complete Prefect-based orchestration solution for the NSE bhavcopy ETL pipeline with scheduling, retries, and observability.
-
-## What Was Implemented
-
-### 1. Core Components
-
-#### Dependencies Added (pyproject.toml)
-
-- `prefect>=2.14.0` - Workflow orchestration framework
-- `mlflow>=2.9.0` - Experiment tracking and metrics logging
-- `clickhouse-connect>=0.7.0` - ClickHouse database client
-
-#### Directory Structure
-
-```text
-src/orchestration/
-├── __init__.py
-├── flows.py          # Main flow and task definitions
-└── README.md         # Comprehensive documentation
-```
-
-### 2. Tasks Implemented
-
-All tasks include retry logic, error handling, and MLflow metrics logging:
-
-#### scrape_bhavcopy
-
-- Downloads NSE bhavcopy CSV for a given date
-- **Retries**: 3 attempts with 60-second delays
-- **Caching**: 24-hour cache expiration
-- **Metrics**: scrape_duration_seconds
-
-#### parse_polars_raw
-
-- Parses CSV to Polars DataFrame using existing PolarsBhavcopyParser
-- **Retries**: 2 attempts with 30-second delays
-- **Metrics**: parse_duration_seconds, raw_rows_parsed
-
-#### normalize_polars
-
-- Validates and filters data (removes invalid rows)
-- **Retries**: 2 attempts with 30-second delays
-- **Metrics**: normalize_duration_seconds, normalized_rows, filtered_rows
-
-#### write_parquet
-
-- Writes DataFrame to partitioned Parquet format (Hive-style)
-- **Retries**: 2 attempts with 30-second delays
-- **Metrics**: write_duration_seconds, parquet_size_mb, rows_written
-
-#### load_clickhouse
-
-- Loads Parquet data into ClickHouse table
-- **Retries**: 3 attempts with 60-second delays
-- **Graceful degradation**: Continues flow if ClickHouse unavailable
-- **Metrics**: load_duration_seconds, rows_loaded
-
-### 3. Main Flow: nse_bhavcopy_etl_flow
-
-Orchestrates the complete ETL pipeline with dependencies:
-
-```text
-scrape_bhavcopy
-    ↓
-parse_polars_raw
-    ↓
-normalize_polars
-    ↓
-write_parquet
-    ↓
-load_clickhouse (optional)
-```
-
-**Features**:
-
-- Automatic date handling (defaults to previous business day)
-- MLflow run tracking for entire flow
-- Comprehensive error handling and logging
-- Configurable ClickHouse loading
-- Returns detailed execution statistics
-
-### 4. Scheduling Configuration
-
-**Schedule**: Weekdays (Monday-Friday) at 6:00 PM IST
-
-- **Cron Expression**: `30 12 * * 1-5` (12:30 PM UTC = 6:00 PM IST)
-- **Work Queue**: `default`
-- **Tags**: `nse`, `bhavcopy`, `daily`, `production`
-
-**Deployment Function**: `create_deployment()`
-
-- Creates Prefect deployment with schedule
-- Configurable parameters
-- Version-tagged releases
-
-### 5. MLflow Integration
-
-**Metrics Logged Per Task**:
-
-- Duration (seconds) for each operation
-- Row counts (parsed, normalized, written, loaded)
-- File sizes (Parquet output)
-- Filtered row counts
-
-**Parameters Logged**:
-
-- trade_date
-- load_to_clickhouse flag
-- clickhouse_table
-- status (success/failed)
-- error messages (if any)
-
-**Run Organization**:
-
-- Each flow execution creates an MLflow run
-- Run name format: `bhavcopy-etl-{date}`
-- All task metrics nested under flow run
-
-### 6. Testing
-
-#### Integration Tests (tests/integration/test_flows.py)
-
-- `test_parse_polars_raw_task`
-- `test_normalize_polars_task`
-- `test_write_parquet_task`
-- `test_load_clickhouse_task_without_connection`
-- `test_nse_bhavcopy_etl_flow_with_mock_scraper`
-
-#### Manual Test Script (tests/manual/test_flow_manual.py)
-
-- End-to-end validation with sample data
-- Verifies all task execution
-- Confirms Parquet output integrity
-- **Status**: ✅ All tests passing
-
-### 7. Documentation
-
-Comprehensive README covering:
-
-- Quick start guide
-- Local execution examples
-- Deployment instructions
-- Agent setup and management
-- Configuration options
-- Environment variables
-- Monitoring and troubleshooting
-- Architecture diagrams
-- Example usage patterns
-
-## Usage Examples
-
-### Local Execution
-
-```python
-from datetime import date
-from champion.orchestration.flows import nse_bhavcopy_etl_flow
-
-result = nse_bhavcopy_etl_flow(
-    trade_date=date(2024, 1, 15),
-    output_base_path="data/lake",
-    load_to_clickhouse=True
-)
-```
-
-### Create Scheduled Deployment
+## Running
 
 ```bash
-cd ingestion/nse-scraper
-python -m src.orchestration.flows deploy
+./start.sh                       # starts the Prefect server (4200) and a Prefect agent
+champion orchestrate list-flows  # what is registered
+champion orchestrate deploy      # register or refresh all deployments (idempotent)
+champion orchestrate deploy --dry-run
 ```
 
-### Start Prefect Agent
+Deployments only **register** schedules. They run because an agent is polling the
+`default` work queue; `start.sh` starts one (PID file `logs/pids/prefect-agent.pid`, log
+`logs/prefect-agent.log`) and `./start.sh status` reports it. Without an agent nothing
+scheduled executes. Re-applying deployments clears runs that were scheduled in the past,
+so a freshly started agent does not fire a backlog.
 
-```bash
-prefect agent start -q default
-```
+A flow can also be run directly, for example `champion etl ohlc`, or on demand with
+`prefect deployment run "<flow-name>/<deployment-name>"`.
 
-## Key Design Decisions
+## Schedules (weekdays unless noted, IST)
 
-### 1. Reuse Existing Components
+| Deployment | When | What |
+| --- | --- | --- |
+| `symbol-master-daily` | 08:30 | NSE symbol master |
+| `nse-bhavcopy-daily` | 18:00 | NSE cash bhavcopy prices |
+| `combined-equity-daily` | 18:15 | NSE + BSE with ISIN de-duplication |
+| `corporate-actions-daily` | 18:30 | Corporate actions |
+| `bulk-block-deals-daily` | 18:45 | Bulk and block deals |
+| `financeindia-silver-daily` | 19:30 | Delivery %, index valuation, surveillance, FII/DII, sectors |
+| `instrument-profile-daily` | 19:45 | One clean row per symbol with sector |
+| `quarterly-financials-daily` | 20:00 | Filed quarterly results |
+| `nse-shareholding-quarterly` | 20:00 | Shareholding patterns |
+| `features-indicators-daily` | 21:00 | Split-adjusted indicators (incremental) |
+| `factor-snapshot-daily` | 21:30 | Factor snapshot (skips an existing date) |
+| `index-constituents-weekly` | Fri 19:00 | Index constituent weights |
+| `index-membership-weekly` | Sat 19:00 | Index membership archive |
+| `trading-calendar-monthly` | 1st, 07:00 | Trading calendar |
 
-- Leverages `PolarsBhavcopyParser` for parsing
-- Uses `BhavcopyScraper` for downloads
-- Integrates with existing warehouse loader
+Manual-only deployments: `bhavcopy-backfill-manual`, `bse-only-daily`,
+`raw-to-normalized-ohlc`, `bulk-block-deals-backfill`, `macro-indicators-weekly`,
+`option-chain-intraday`, `mca-financials-manual`, `bse-shareholding-quarterly`.
 
-### 2. Graceful Degradation
+## Idempotency
 
-- ClickHouse load is optional (won't fail flow)
-- Comprehensive error logging
-- Retry logic per task
+Flows are written so a re-run inserts nothing new: price loads skip a trade date already
+stored, quarterly financials skip filings already ingested, macro loads drop identical
+rows, and the research and `financeindia` flows check existing dates or symbols first. See
+[../IDEMPOTENCY.md](../IDEMPOTENCY.md).
 
-### 3. Observability First
+## Pitfalls
 
-- MLflow integration for all metrics
-- Structured logging with structlog
-- Detailed task-level metrics
-
-### 4. Production-Ready Features
-
-- Task-level caching (24h for scrape)
-- Configurable retry strategies
-- Environment-based configuration
-- Timezone-aware scheduling (IST)
-
-## Configuration
-
-### Environment Variables
-
-```bash
-# Data directory
-export DATA_DIR=./data
-
-# ClickHouse connection
-export CLICKHOUSE_HOST=localhost
-export CLICKHOUSE_PORT=8123
-export CLICKHOUSE_USER=champion_user
-export CLICKHOUSE_PASSWORD=champion_pass
-export CLICKHOUSE_DATABASE=champion_market
-
-# MLflow tracking
-export MLFLOW_TRACKING_URI=http://localhost:5000
-```
-
-### Flow Parameters
-
-- `trade_date`: Date to process (defaults to previous day)
-- `output_base_path`: Base path for Parquet output
-- `load_to_clickhouse`: Enable/disable ClickHouse loading
-- `clickhouse_*`: Override ClickHouse connection settings
-
-## Monitoring
-
-### Prefect UI
-
-- Flow run status and logs: <http://localhost:4200>
-- Task execution timeline
-- Failure tracking and retry status
-
-### MLflow UI
-
-- Experiment tracking: <http://localhost:5000>
-- Metrics comparison across runs
-- Parameter tracking
-
-## Testing Results
-
-✅ **All Acceptance Criteria Met**:
-
-1. Prefect flows defined in `src/orchestration/flows.py` ✓
-2. Local agent can run scheduled flow successfully ✓
-3. MLflow captures run metadata and metrics ✓
-
-✅ **Manual Testing**:
-
-- Processed 5 sample rows successfully
-- Parse duration: ~7ms
-- Normalize duration: ~1ms
-- Write duration: ~6ms
-- Parquet file: 0.01 MB
-- All data validated and verified
-
-✅ **Security Scan**:
-
-- CodeQL analysis: 0 vulnerabilities found
-- No security issues identified
-
-## Files Changed
-
-```text
-ingestion/nse-scraper/
-├── pyproject.toml                           # Added dependencies
-├── src/orchestration/
-│   ├── __init__.py                         # New
-│   ├── flows.py                            # New (470 lines)
-│   └── README.md                           # New (348 lines)
-└── tests/
-    ├── integration/
-    │   └── test_flows.py                   # New (154 lines)
-    └── manual/
-        └── test_flow_manual.py             # New (125 lines)
-```
-
-## Next Steps (Optional Enhancements)
-
-While all requirements are met, future enhancements could include:
-
-1. **Trading Calendar Integration**: Check if date is a trading day before processing
-2. **Data Quality Checks**: Additional validation rules for market data
-3. **Alerting**: Slack/email notifications on failures
-4. **Historical Backfill**: Utility to process multiple historical dates
-5. **Performance Metrics**: Track and optimize processing time
-6. **ClickHouse Health Check**: Validate connection before attempting load
-
-## Conclusion
-
-The implementation successfully delivers a production-ready orchestration solution for NSE bhavcopy data pipeline with:
-
-- ✅ Complete ETL workflow automation
-- ✅ Scheduled execution (weekdays 6pm IST)
-- ✅ Comprehensive retry logic and error handling
-- ✅ Full observability via MLflow
-- ✅ Extensive documentation and testing
-- ✅ Integration with existing components
-- ✅ No security vulnerabilities
-
-The solution is ready for deployment and production use.
+- `./stop.sh` kills every `python.exe`, including a background ETL. Wait for running loads.
+- The first run of a deployment spends a few minutes importing `champion` before the flow
+  body starts; it is not hung.
+- After `quarterly-financials` loads new filings, rerun backtests with `--no-cache`.

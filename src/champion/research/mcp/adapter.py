@@ -43,6 +43,9 @@ class RepositoryResearchAdapter:
     def screen_peers(self, filters, limit=50):
         return self._dump(self._repo.screen_peers(filters, limit=limit))
 
+    def screen_stocks(self, style="blend", filters=None, limit=25):
+        return self._dump(self._repo.screen_stocks(style, filters, limit=limit))
+
     def get_macro_series(self, series, start_date, end_date, limit=500):
         return self._dump(
             self._repo.get_macro_series(series, from_date=start_date, to_date=end_date, limit=limit)

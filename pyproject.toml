@@ -59,6 +59,9 @@ opentelemetry-sdk = "^1.22.0"
 # ============ Experiment Tracking & Logging ============
 mlflow = "^3.5.0"
 
+# ============ Backtesting (MIT-licensed portfolio engine) ============
+bt = "^1.4.1"
+
 # ============ Machine Learning ============
 scikit-learn = "1.8.0"
 tensorflow = "2.20.0"

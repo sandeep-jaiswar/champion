@@ -5,7 +5,7 @@
 - Provide end-to-end visibility across ingest, normalize, derive, store, and serve.
 - Detect regressions early, isolate faults by domain, and enable confident replay/backfill.
 
-This document complements [compute-strategy.md](./compute-strategy.md) (deterministic outputs and watermark policies), [security.md](./security.md) (audit logging), and [data-flow.md](./data-flow.md) (end-to-end visibility).
+This document complements [compute-strategy.md](./compute_strategy.md) (deterministic outputs and watermark policies), [security.md](./security.md) (audit logging), and [data-flow.md](./data_flow.md) (end-to-end visibility).
 
 ## Pillars
 
@@ -13,7 +13,7 @@ This document complements [compute-strategy.md](./compute-strategy.md) (determin
 - **Traces:** Critical request paths (ingest → normalize → serve) and batch/stream jobs with version tags.
 - **Logs:** Structured, entity-keyed (`entity_id`, `event_id`), with reason codes for drops/quarantine.
 
-For more details on streaming concepts, see [compute-strategy.md](./compute-strategy.md).
+For more details on streaming concepts, see [compute-strategy.md](./compute_strategy.md).
 
 ## Data Quality Checks
 
@@ -31,7 +31,7 @@ For more details on streaming concepts, see [compute-strategy.md](./compute-stra
 - **SLA:** Quarantine items addressed within defined domain-specific timelines; escalation if backlog exceeds threshold.
 - **Idempotency:** Replay jobs use deterministic job IDs and skip already-processed windows to ensure safe reruns.
 
-See [compute-strategy.md](./compute-strategy.md) for deterministic compute patterns and [security.md](./security.md) for replay audit requirements.
+See [compute-strategy.md](./compute_strategy.md) for deterministic compute patterns and [security.md](./security.md) for replay audit requirements.
 
 ## SLOs and Alerting
 

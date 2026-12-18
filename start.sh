@@ -214,6 +214,20 @@ start_bg_service() {
   spawn_detached "$log_win" "$ROOT_WIN" "$@" > "$pid_file"
 }
 
+# A Prefect agent has no port, so track it by PID file. Without it the cron
+# schedules registered by `champion orchestrate deploy` never execute.
+start_prefect_agent() {
+  local pid_file="$PID_DIR/prefect-agent.pid"
+  local log_win="$ROOT_WIN/logs/prefect-agent.log"
+  if [ -s "$pid_file" ] && win_pid_alive "$(cat "$pid_file")"; then
+    echo "  [SKIP] prefect-agent already running (pid $(cat "$pid_file"))"
+    return 0
+  fi
+  echo "  [START] prefect-agent -> work queue 'default' (log: logs/prefect-agent.log)"
+  spawn_detached "$log_win" "$ROOT_WIN" \
+    "$ROOT_WIN/.venv/Scripts/prefect.exe" agent start --work-queue default > "$pid_file"
+}
+
 cmd_status() {
   echo "==> Checking Champion local services..."
   http_ok "http://127.0.0.1:8000/health" && echo "  [UP] Champion API   http://127.0.0.1:8000 (docs: /docs)" || echo "  [DOWN] Champion API (8000)"
@@ -221,6 +235,7 @@ cmd_status() {
   port_open "127.0.0.1" 6379             && echo "  [UP] Redis          127.0.0.1:6379" || echo "  [DOWN] Redis (6379)"
   http_ok "http://127.0.0.1:5000/health" && echo "  [UP] MLflow         http://127.0.0.1:5000" || echo "  [DOWN] MLflow (5000)"
   http_ok "http://127.0.0.1:4200/api/health" && echo "  [UP] Prefect        http://127.0.0.1:4200" || echo "  [DOWN] Prefect (4200)"
+  if [ -s "$PID_DIR/prefect-agent.pid" ] && win_pid_alive "$(cat "$PID_DIR/prefect-agent.pid")"; then echo "  [UP] Prefect agent  (queue: default)"; else echo "  [DOWN] Prefect agent (schedules will not run)"; fi
   http_ok "http://127.0.0.1:9091/-/healthy"  && echo "  [UP] Prometheus     http://127.0.0.1:9091" || echo "  [DOWN] Prometheus (9091)"
   http_ok "http://127.0.0.1:3000/api/health" && echo "  [UP] Grafana        http://127.0.0.1:3000" || echo "  [DOWN] Grafana (3000)"
 }
@@ -270,6 +285,9 @@ cmd_start() {
 
   start_bg_service "api" 8000 \
     "$ROOT_WIN/.venv/Scripts/python.exe" -m champion.cli api serve --host 127.0.0.1 --port 8000
+
+  wait_http "Prefect" "http://127.0.0.1:4200/api/health" 45
+  start_prefect_agent
 
   echo "==> Waiting for HTTP health checks..."
   wait_http "MLflow"       "http://127.0.0.1:5000/health" 45

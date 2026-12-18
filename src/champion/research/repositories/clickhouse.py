@@ -50,6 +50,7 @@ class ClickHouseResearchRepository(ResearchRepository):
         "indices": "index_constituent",
         "profile": "instrument_profile",
         "macro": "macro_indicators",
+        "factors": "factor_snapshot",
     }
 
     def __init__(
@@ -190,7 +191,7 @@ class ClickHouseResearchRepository(ResearchRepository):
             basic_earnings_loss_per_share_from_continuing_operations,
             total_assets, equity, cash_and_cash_equivalents, source,
             schema_version, event_id, ingest_time
-            FROM {self._table('financials')}
+            FROM {self._table('financials')} FINAL
             WHERE {' AND '.join(conditions)}
             ORDER BY period_end_date DESC
             LIMIT {{limit:UInt32}}"""
@@ -302,7 +303,8 @@ class ClickHouseResearchRepository(ResearchRepository):
         query = f"""SELECT symbol, trade_date, {column}, feature_timestamp
             FROM {self._table('features') if 'features' in self._TABLES else f'{self._database}.features_equity_indicators'}
             WHERE {' AND '.join(conditions)}
-            ORDER BY trade_date DESC
+            ORDER BY trade_date DESC, feature_timestamp DESC
+            LIMIT 1 BY trade_date
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(query, parameters).result_rows
         data = [
@@ -479,6 +481,190 @@ class ClickHouseResearchRepository(ResearchRepository):
         )
         return env
 
+    # Rank expressions are fixed strings (never user input); styles map to one of them.
+    _SCREEN_STYLES = {
+        "blend": "s.blend_score",
+        "quality": "s.quality_score",
+        "value": "s.value_score",
+        "momentum": "s.momentum_score",
+        "fundamental": "(0.6 * s.quality_score + 0.4 * s.value_score)",
+    }
+    _SCREEN_FILTERS = {
+        "sector",
+        "min_market_cap_cr",
+        "max_market_cap_cr",
+        "min_pe",
+        "max_pe",
+        "min_roe",
+        "min_revenue_yoy",
+        "min_profit_yoy",
+        "min_quality",
+        "min_value",
+        "min_momentum",
+        "min_ret_6m",
+        "above_sma_200",
+        "include_suspect_prices",
+    }
+
+    def screen_stocks(
+        self,
+        style: str = "blend",
+        filters: dict[str, Any] | None = None,
+        *,
+        limit: int = 25,
+        as_of_date: date | None = None,
+    ) -> ResearchEnvelope[list[dict[str, Any]]]:
+        """Rank the liquid equity universe on stored factor scores (read-only, allowlisted).
+
+        Defaults exclude names whose adjusted price series still has a >50% one-day
+        move (likely an unadjusted demerger), because their returns are unreliable.
+        """
+        filters = dict(filters or {})
+        limit = self._limit(limit)
+        if style not in self._SCREEN_STYLES:
+            raise ValueError(f"style must be one of {sorted(self._SCREEN_STYLES)}")
+        unknown = set(filters) - self._SCREEN_FILTERS
+        if unknown:
+            raise ValueError(f"unsupported filters: {sorted(unknown)}")
+        rank = self._SCREEN_STYLES[style]
+        params: dict[str, Any] = {"limit": limit}
+        if as_of_date:
+            as_of_sql = "{as_of:Date}"
+            params["as_of"] = as_of_date
+        else:
+            as_of_sql = f"(SELECT max(as_of) FROM {self._table('factors')})"
+        conditions = [f"s.as_of = {as_of_sql}", "s.in_universe = 1", f"{rank} IS NOT NULL"]
+        numeric = {
+            "min_market_cap_cr": ("s.market_cap_cr >=", "Float64"),
+            "max_market_cap_cr": ("s.market_cap_cr <=", "Float64"),
+            "min_pe": ("s.pe_ttm >=", "Float64"),
+            "max_pe": ("s.pe_ttm <=", "Float64"),
+            "min_roe": ("s.roe_ttm >=", "Float64"),
+            "min_revenue_yoy": ("s.revenue_yoy >=", "Float64"),
+            "min_profit_yoy": ("s.profit_yoy >=", "Float64"),
+            "min_quality": ("s.quality_score >=", "Float64"),
+            "min_value": ("s.value_score >=", "Float64"),
+            "min_momentum": ("s.momentum_score >=", "Float64"),
+            "min_ret_6m": ("s.ret_6m >=", "Float64"),
+        }
+        for name, (clause, typ) in numeric.items():
+            if name in filters:
+                conditions.append(f"{clause} {{{name}:{typ}}}")
+                params[name] = float(filters[name])
+        if "sector" in filters:
+            conditions.append("lower(p.sector) = lower({sector:String})")
+            params["sector"] = str(filters["sector"])
+        if filters.get("above_sma_200"):
+            conditions.append("s.above_sma_200 = 1")
+        if not filters.get("include_suspect_prices"):
+            conditions.append("(s.max_1d_move IS NULL OR s.max_1d_move <= 0.5)")
+        sql = f"""SELECT s.symbol, p.company_name, p.sector, s.as_of, s.close_adj, s.market_cap_cr,
+                s.pe_ttm, s.pb, s.roe_ttm, s.revenue_yoy, s.profit_yoy, s.net_margin,
+                s.ret_6m, s.ret_12m, s.dist_52w_high, s.volatility_1y, s.max_drawdown_1y,
+                s.promoter_chg_qoq, s.quality_score, s.value_score, s.momentum_score,
+                s.blend_score, {rank} AS rank_score, s.statement_basis, s.quarters_contiguous
+            FROM {self._table('factors')} AS s FINAL
+            LEFT JOIN {self._table('profile')} AS p FINAL ON p.symbol = s.symbol
+            WHERE {' AND '.join(conditions)}
+            ORDER BY rank_score DESC, s.symbol
+            LIMIT {{limit:UInt32}}"""
+        rows = self._client.query(sql, params).result_rows
+        keys = [
+            "symbol",
+            "company_name",
+            "sector",
+            "as_of",
+            "close",
+            "market_cap_cr",
+            "pe_ttm",
+            "pb",
+            "roe_ttm",
+            "revenue_yoy",
+            "profit_yoy",
+            "net_margin",
+            "ret_6m",
+            "ret_12m",
+            "dist_52w_high",
+            "volatility_1y",
+            "max_drawdown_1y",
+            "promoter_chg_qoq",
+            "quality_score",
+            "value_score",
+            "momentum_score",
+            "blend_score",
+            "rank_score",
+            "statement_basis",
+            "quarters_contiguous",
+        ]
+        data = [dict(zip(keys, row, strict=True)) for row in rows]
+        as_of = data[0]["as_of"] if data else None
+        return self._envelope(
+            data,
+            dataset="factor_snapshot",
+            data_as_of=as_of,
+            warnings=[
+                ResearchWarning(
+                    code="screen_is_not_advice",
+                    message="Scores are percentile ranks within the liquid INE-equity universe, "
+                    "not recommendations. Ownership uses promoter holding only (no FII/DII/MF/pledge "
+                    "in the source). Prices are split/bonus adjusted; demergers are not.",
+                    severity="info",
+                )
+            ],
+        )
+
+    _FACTOR_FIELDS = (
+        "as_of",
+        "in_universe",
+        "close_adj",
+        "market_cap_cr",
+        "pe_ttm",
+        "pb",
+        "earnings_yield",
+        "roe_ttm",
+        "net_margin",
+        "operating_margin",
+        "revenue_yoy",
+        "profit_yoy",
+        "eps_yoy",
+        "ttm_eps",
+        "debt_to_equity",
+        "ret_1m",
+        "ret_3m",
+        "ret_6m",
+        "ret_12m",
+        "mom_12_1",
+        "dist_52w_high",
+        "volatility_1y",
+        "max_drawdown_1y",
+        "max_1d_move",
+        "avg_value_20d",
+        "above_sma_200",
+        "promoter_pct",
+        "promoter_chg_qoq",
+        "net_deal_value_90d",
+        "deals_90d",
+        "quality_score",
+        "value_score",
+        "momentum_score",
+        "ownership_score",
+        "blend_score",
+        "statement_basis",
+        "quarters_contiguous",
+        "latest_period",
+    )
+
+    def get_factors(self, symbol: str) -> ResearchEnvelope[dict[str, Any]]:
+        """Latest stored factor row for one symbol (empty dict when it has none)."""
+        cols = ", ".join(self._FACTOR_FIELDS)
+        rows = self._client.query(
+            f"SELECT {cols} FROM {self._table('factors')} FINAL "
+            "WHERE symbol = {symbol:String} ORDER BY as_of DESC LIMIT 1",
+            {"symbol": symbol.upper()},
+        ).result_rows
+        data = dict(zip(self._FACTOR_FIELDS, rows[0], strict=True)) if rows else {}
+        return self._envelope_dict(data, dataset="factor_snapshot", data_as_of=data.get("as_of"))
+
     def get_macro_series(
         self,
         series: str,
@@ -520,6 +706,7 @@ class ClickHouseResearchRepository(ResearchRepository):
         "index_constituent": ("effective_date", "ingest_time"),
         "macro_indicators": ("indicator_date", "ingest_time"),
         "instrument_profile": (None, "ingest_time"),
+        "factor_snapshot": ("as_of", "ingest_time"),
     }
 
     def get_lineage(self, dataset: str) -> ResearchEnvelope[dict[str, Any]]:

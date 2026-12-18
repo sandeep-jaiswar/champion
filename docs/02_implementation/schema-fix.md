@@ -89,7 +89,7 @@ This highlights an important NSE characteristic:
 
 ## Files Modified
 
-- [warehouse/clickhouse/init/01_create_tables.sql](warehouse/clickhouse/init/01_create_tables.sql)
+- [warehouse/clickhouse/init/01_create_tables.sql](../../warehouse/clickhouse/init/01_create_tables.sql)
   - Added `FinInstrmId` to ORDER BY for raw_equity_ohlc (line 63)
   - Added `FinInstrmId` to ORDER BY for normalized_equity_ohlc (line 132)
   - Changed `FinInstrmId` from `Nullable(Int64)` to `Int64 DEFAULT 0`

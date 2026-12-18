@@ -1,45 +1,54 @@
-# CLI Usage
-
-Run common flows and utilities via the unified CLI.
-
-## Install
+# CLI usage
 
 ```bash
-poetry install
+champion --help                 # command groups
+champion <group> --help         # commands in a group
 ```
 
-## Commands
+On Windows set `PYTHONUTF8=1` first. Groups: `etl`, `research`, `orchestrate`,
+`validate`, `warehouse`, `api`, `admin`.
 
-- champion etl-index: Run index constituent ETL
-- champion etl-macro: Run macro indicators ETL
-- champion etl-trading-calendar: Run trading calendar ETL
-- champion etl-bulk-deals: Run bulk/block deals ETL
-- champion show-config: Print key configuration values
+## `champion etl`
 
-## Examples
+| Command | Purpose |
+| --- | --- |
+| `ohlc` | NSE bhavcopy prices |
+| `combined-equity` | NSE + BSE bhavcopy |
+| `symbol-master`, `trading-calendar`, `index` | Reference data |
+| `corporate-actions`, `bulk-deals` | Actions and large deals |
+| `quarterly-financials`, `mca-financials`, `shareholding` | Fundamentals and ownership |
+| `macro` | RBI and MoSPI indicators |
+| `option-chain`, `scrape` | Option chains, raw scrape for a date |
+| `research-data` | Index membership, instrument profile, adjusted indicators |
+| `financeindia` | Land raw `financeindia` datasets in bronze (`--list` shows them) |
+| `financeindia-load` | Load delivery %, index valuation, flags, FII/DII, sectors into ClickHouse |
 
 ```bash
-# Index ETL for NIFTY50 (today)
-poetry run champion etl-index --index-name NIFTY50
-
-# Index ETL for a specific date
-poetry run champion etl-index --index-name NIFTY50 --effective-date 2026-01-11
-
-# Macro indicators
-poetry run champion etl-macro
-
-# Trading calendar
-poetry run champion etl-trading-calendar
-
-# Bulk deals (range)
-poetry run champion etl-bulk-deals --start-date 2025-12-01 --end-date 2025-12-31
-
-# Show configuration
-poetry run champion show-config
+champion etl ohlc
+champion etl financeindia delivery_bhavcopy --start 2026-07-01 --end 2026-07-31
+champion etl financeindia-load --since 2025-01-01 --max-profiles 300
+champion etl research-data --skip-indices
 ```
 
-## Notes
+All loads skip data that is already stored.
 
-- Commands call Prefect `@flow` functions directly.
-- Configure via environment variables and `.env` as described in docs.
-- Logs, metrics, and data locations are controlled by `champion.config`.
+## `champion research`
+
+```bash
+champion research screen --style blend --min-market-cap-cr 5000 --max-pe 25 --limit 20
+champion research note RELIANCE --peers 6
+champion research backtest --style momentum --top-n 20 --start 2017-01-01 [--no-cache] [--no-mlflow]
+```
+
+See [research layer](../02_implementation/research-layer.md) and
+[backtesting](../02_implementation/backtesting.md).
+
+## `champion orchestrate`
+
+```bash
+champion orchestrate list-flows
+champion orchestrate deploy [--dry-run] [--queue default]
+champion orchestrate backfill ...
+```
+
+See [Prefect orchestration](../02_implementation/prefect-orchestration.md).
