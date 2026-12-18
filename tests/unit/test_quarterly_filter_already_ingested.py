@@ -25,6 +25,19 @@ def test_unreachable_clickhouse_keeps_every_row(monkeypatch):
     assert skipped == 0 and len(df) == 2
 
 
+def test_required_check_raises_when_clickhouse_is_unreachable(monkeypatch):
+    """A load run must not proceed without knowing which filings are already stored."""
+    import clickhouse_connect
+    import pytest
+
+    def boom(**_kwargs):
+        raise ConnectionError("clickhouse is down")
+
+    monkeypatch.setattr(clickhouse_connect, "get_client", boom)
+    with pytest.raises(ConnectionError):
+        filter_already_ingested(_frame(), required=True)
+
+
 def test_drops_rows_already_stored(monkeypatch):
     import datetime as dt
 

@@ -573,12 +573,19 @@ def get_master(
     )
 
 
-def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+def filter_already_ingested(
+    norm_df: pd.DataFrame, *, required: bool = False
+) -> tuple[pd.DataFrame, int]:
     """Drop master rows whose (symbol, period_end_date, statement_type) is already stored.
 
     A stored row only counts if it carries real figures (revenue or profit), so
     filings that were previously saved empty are retried. Runs before any
     download/parse, so skipped filings cost nothing.
+
+    The check is an optimisation, so when ClickHouse is unreachable every row is kept.
+    With ``required=True`` (a run that writes to ClickHouse) the error is raised
+    instead: re-processing a stored filing whose download then fails could replace
+    its stored figures with an empty row.
     """
     if norm_df is None or len(norm_df) == 0:
         return norm_df, 0
@@ -606,8 +613,8 @@ def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
             {"lo": valid.min(), "hi": valid.max()},
         ).result_rows
     except Exception as e:
-        # Skipping already-ingested filings is an optimisation. Without a reachable
-        # ClickHouse, keep every row and let the rest of the flow run.
+        if required:
+            raise
         logger.warning("skip_existing_check_unavailable", error=str(e))
         return norm_df, 0
     existing = {(r[0], r[1], r[2]) for r in rows}
@@ -828,7 +835,9 @@ def quarterly_financials_etl_flow(
         mlflow.log_metric("records_found", records_found)
         skipped_existing = 0
         if skip_existing:
-            norm_df, skipped_existing = filter_already_ingested(norm_df)
+            norm_df, skipped_existing = filter_already_ingested(
+                norm_df, required=load_to_clickhouse
+            )
             mlflow.log_metric("skipped_existing", skipped_existing)
             logger.info(
                 "skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df)
