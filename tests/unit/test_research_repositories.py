@@ -1,4 +1,4 @@
-﻿"""Unit tests for typed, read-only research repositories."""
+"""Unit tests for typed, read-only research repositories."""
 
 from datetime import date, datetime
 
@@ -22,9 +22,25 @@ class FakeClient:
 
 
 def test_prices_use_fixed_projection_and_parameterized_values():
-    client = FakeClient([
-        ("INFY", "123", date(2024, 1, 2), 100, 105, 99, 103, 10, 1000, "nse", "v1", "e1", datetime(2024, 1, 3)),
-    ])
+    client = FakeClient(
+        [
+            (
+                "INFY",
+                "123",
+                date(2024, 1, 2),
+                100,
+                105,
+                99,
+                103,
+                10,
+                1000,
+                "nse",
+                "v1",
+                "e1",
+                datetime(2024, 1, 3),
+            ),
+        ]
+    )
     repo = ClickHouseResearchRepository(client, dataset_version="snapshot-1")
 
     response = repo.get_prices("infy", from_date=date(2024, 1, 1), limit=10)
@@ -81,7 +97,14 @@ def test_limits_dates_and_identifiers_are_bounded():
 def test_metadata_describes_only_allowlisted_datasets():
     response = ClickHouseResearchRepository(FakeClient()).get_metadata()
     assert response.data["read_only"] is True
-    assert set(response.data["datasets"]) == {"prices", "financials", "corporate_actions", "indices", "profile", "macro"}
+    assert set(response.data["datasets"]) == {
+        "prices",
+        "financials",
+        "corporate_actions",
+        "indices",
+        "profile",
+        "macro",
+    }
 
 
 def test_resolve_instrument_is_parameterized_and_escapes_wildcards():

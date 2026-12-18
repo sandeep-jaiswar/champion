@@ -35,15 +35,21 @@ class ClickHouseResearchService:
     @staticmethod
     def _price(row: dict[str, Any]) -> PriceRecord:
         return PriceRecord(
-            symbol=row["symbol"], trade_date=row["trade_date"], open=row.get("open"),
-            high=row.get("high"), low=row.get("low"), close=row.get("close"),
+            symbol=row["symbol"],
+            trade_date=row["trade_date"],
+            open=row.get("open"),
+            high=row.get("high"),
+            low=row.get("low"),
+            close=row.get("close"),
             volume=row.get("volume"),
         )
 
     def get_price_history(
         self, symbol: str, from_date: date | None, to_date: date | None, limit: int
     ) -> ResearchPayload[list[PriceRecord]]:
-        envelope = self.repository.get_prices(symbol, from_date=from_date, to_date=to_date, limit=limit)
+        envelope = self.repository.get_prices(
+            symbol, from_date=from_date, to_date=to_date, limit=limit
+        )
         rows = [self._price(row) for row in envelope.data]
         return self._payload(envelope, rows, as_of=max((r.trade_date for r in rows), default=None))
 
@@ -66,8 +72,11 @@ class ClickHouseResearchService:
         )
         rows = [
             IndicatorRecord(
-                symbol=r["symbol"], trade_date=r["trade_date"], name=r["name"],
-                period=r["period"], value=r["value"],
+                symbol=r["symbol"],
+                trade_date=r["trade_date"],
+                name=r["name"],
+                period=r["period"],
+                value=r["value"],
             )
             for r in envelope.data
         ]
@@ -99,7 +108,9 @@ class ClickHouseResearchService:
         names = sorted({row["index_name"] for row in envelope.data})[:limit]
         return self._payload(envelope, [IndexRecord(name=n) for n in names])
 
-    def get_index_constituents(self, index_name: str, limit: int) -> ResearchPayload[list[IndexRecord]]:
+    def get_index_constituents(
+        self, index_name: str, limit: int
+    ) -> ResearchPayload[list[IndexRecord]]:
         envelope = self.repository.get_indices(index_name=index_name, limit=limit)
         rows = [
             IndexRecord(name=row["index_name"], symbol=row.get("symbol"), weight=row.get("weight"))

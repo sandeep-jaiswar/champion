@@ -115,20 +115,32 @@ class ResearchService(Protocol):
 
     def get_price_history(
         self, symbol: str, from_date: date | None, to_date: date | None, limit: int
-    ) -> ResearchPayload[list[PriceRecord]]: ...
+    ) -> ResearchPayload[list[PriceRecord]]:
+        ...
 
-    def get_latest_price(self, symbol: str) -> ResearchPayload[PriceRecord | None]: ...
+    def get_latest_price(self, symbol: str) -> ResearchPayload[PriceRecord | None]:
+        ...
 
     def get_indicators(
-        self, symbol: str, name: str, period: int, from_date: date | None,
-        to_date: date | None, limit: int
-    ) -> ResearchPayload[list[IndicatorRecord]]: ...
+        self,
+        symbol: str,
+        name: str,
+        period: int,
+        from_date: date | None,
+        to_date: date | None,
+        limit: int,
+    ) -> ResearchPayload[list[IndicatorRecord]]:
+        ...
 
     def get_corporate_actions(
         self, symbol: str, from_date: date | None, to_date: date | None, limit: int
-    ) -> ResearchPayload[list[CorporateActionRecord]]: ...
+    ) -> ResearchPayload[list[CorporateActionRecord]]:
+        ...
 
-    def list_indices(self, limit: int) -> ResearchPayload[list[IndexRecord]]: ...
+    def list_indices(self, limit: int) -> ResearchPayload[list[IndexRecord]]:
+        ...
 
-    def get_index_constituents(self, index_name: str, limit: int) -> ResearchPayload[list[IndexRecord]]: ...
-
+    def get_index_constituents(
+        self, index_name: str, limit: int
+    ) -> ResearchPayload[list[IndexRecord]]:
+        ...

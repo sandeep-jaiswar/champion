@@ -1085,8 +1085,14 @@ def nse_bhavcopy_etl_flow(
                 {"d": trade_date},
             ).result_rows[0][0]
             if existing > 0:
-                logger.info("bhavcopy_day_already_ingested", trade_date=str(trade_date), rows=existing)
-                return {"status": "skipped_existing", "trade_date": str(trade_date), "rows": existing}
+                logger.info(
+                    "bhavcopy_day_already_ingested", trade_date=str(trade_date), rows=existing
+                )
+                return {
+                    "status": "skipped_existing",
+                    "trade_date": str(trade_date),
+                    "rows": existing,
+                }
         except Exception as e:  # guard must never block ingestion
             logger.warning("existing_day_check_failed", error=str(e))
 
@@ -1648,7 +1654,8 @@ def index_constituent_etl_flow(
             mlflow.log_metric("total_indices_processed", len(results))
 
             total_constituents: int = sum(
-                int(r.get("constituents", 0)) for r in results.values()  # type: ignore
+                int(r.get("constituents", 0))
+                for r in results.values()  # type: ignore
             )
             mlflow.log_metric("total_constituents", total_constituents)
 

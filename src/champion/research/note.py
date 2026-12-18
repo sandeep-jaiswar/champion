@@ -70,10 +70,20 @@ def _earnings(repo: ClickHouseResearchRepository, symbol: str) -> dict[str, Any]
         for a, b in zip(last4, last4[1:], strict=False)
     )
     if contiguous:
-        return {"basis": "trailing_4q", "eps": sum(r["eps"] for r in last4), "statement": stmt,
-                "latest_period": latest["period_end_date"], "_rows": series}
-    return {"basis": "run_rate_latest_q_x4", "eps": latest["eps"] * 4, "statement": stmt,
-            "latest_period": latest["period_end_date"], "_rows": series}
+        return {
+            "basis": "trailing_4q",
+            "eps": sum(r["eps"] for r in last4),
+            "statement": stmt,
+            "latest_period": latest["period_end_date"],
+            "_rows": series,
+        }
+    return {
+        "basis": "run_rate_latest_q_x4",
+        "eps": latest["eps"] * 4,
+        "statement": stmt,
+        "latest_period": latest["period_end_date"],
+        "_rows": series,
+    }
 
 
 def _quarter_gaps(dates: list[date]) -> list[str]:
@@ -108,7 +118,9 @@ def _ret(prices: list[dict[str, Any]], days: int) -> float | None:
     return round((last["close"] / past["close"] - 1) * 100, 1)
 
 
-def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: int = 6) -> dict[str, Any]:
+def build_evidence_pack(
+    repo: ClickHouseResearchRepository, query: str, peers: int = 6
+) -> dict[str, Any]:
     ev = Evidence()
     limits: list[str] = []
 
@@ -118,9 +130,15 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
     inst = ident.data[0]
     symbol = inst["symbol"]
     e_id = ev.add(ident, f"Instrument resolution for {query!r}")
-    if len(ident.data) > 1 and ident.data[1]["symbol"] != symbol and ident.data[0]["symbol"] != query.upper():
-        limits.append(f"Query {query!r} was ambiguous; used {symbol}. Alternatives: "
-                      + ", ".join(r["symbol"] for r in ident.data[1:]))
+    if (
+        len(ident.data) > 1
+        and ident.data[1]["symbol"] != symbol
+        and ident.data[0]["symbol"] != query.upper()
+    ):
+        limits.append(
+            f"Query {query!r} was ambiguous; used {symbol}. Alternatives: "
+            + ", ".join(r["symbol"] for r in ident.data[1:])
+        )
 
     px = repo.get_prices(symbol, limit=400)
     e_px = ev.add(px, f"Daily prices for {symbol}")
@@ -130,11 +148,15 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
     last = prices[0]
     window = [p for p in prices if p["trade_date"] > last["trade_date"] - timedelta(days=365)]
     snapshot = {
-        "close": last["close"], "as_of": last["trade_date"], "volume": last["volume"],
+        "close": last["close"],
+        "as_of": last["trade_date"],
+        "volume": last["volume"],
         "high_52w": max(p["high"] for p in window if p["high"]),
         "low_52w": min(p["low"] for p in window if p["low"]),
-        "return_1m_pct": _ret(prices, 30), "return_6m_pct": _ret(prices, 182),
-        "return_1y_pct": _ret(prices, 365), "evidence": e_px,
+        "return_1m_pct": _ret(prices, 30),
+        "return_6m_pct": _ret(prices, 182),
+        "return_1y_pct": _ret(prices, 365),
+        "evidence": e_px,
     }
 
     ind: dict[str, Any] = {}
@@ -143,22 +165,39 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
         if env.data:
             ind[f"{name}_{period}"] = round(env.data[0]["value"], 2)
             if "evidence" not in ind:
-                ind["evidence"] = ev.add(env, f"Technical indicators for {symbol} (SMA50/200, EMA26, RSI14)")
+                ind["evidence"] = ev.add(
+                    env, f"Technical indicators for {symbol} (SMA50/200, EMA26, RSI14)"
+                )
             ind["as_of"] = env.data[0]["trade_date"]
 
     earn = _earnings(repo, symbol)
     fin = repo.get_financials(symbol, limit=24)
     e_fin = ev.add(fin, f"Quarterly financials for {symbol}")
     quarters = [
-        {k: r[k] for k in ("period_end_date", "revenue", "profit_loss", "eps", "total_assets", "total_equity")}
+        {
+            k: r[k]
+            for k in (
+                "period_end_date",
+                "revenue",
+                "profit_loss",
+                "eps",
+                "total_assets",
+                "total_equity",
+            )
+        }
         for r in (earn.get("_rows") or [])[:8]
     ]
     gaps = _quarter_gaps([q["period_end_date"] for q in (earn.get("_rows") or [])[:8]])
     if gaps:
-        limits.append("Quarterly filings missing in ingested data: " + ", ".join(gaps)
-                      + ". Fundamentals table below skips these periods; do not read adjacent rows as consecutive quarters.")
+        limits.append(
+            "Quarterly filings missing in ingested data: "
+            + ", ".join(gaps)
+            + ". Fundamentals table below skips these periods; do not read adjacent rows as consecutive quarters."
+        )
     if earn["basis"] == "run_rate_latest_q_x4":
-        limits.append("Fewer than 4 contiguous quarters of EPS are ingested; P/E uses latest quarter x 4 (run-rate), not trailing earnings.")
+        limits.append(
+            "Fewer than 4 contiguous quarters of EPS are ingested; P/E uses latest quarter x 4 (run-rate), not trailing earnings."
+        )
     if earn["basis"] is None:
         if not inst.get("has_financials"):
             limits.append(
@@ -169,10 +208,14 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
         else:
             limits.append("No quarterly EPS available; valuation multiples omitted.")
 
-    ca = repo.get_corporate_actions(symbol, from_date=last["trade_date"] - timedelta(days=730), limit=50)
+    ca = repo.get_corporate_actions(
+        symbol, from_date=last["trade_date"] - timedelta(days=730), limit=50
+    )
     e_ca = ev.add(ca, f"Corporate actions for {symbol}, last 2 years")
     if any(a.get("action_type") in ("SPLIT", "BONUS") for a in ca.data):
-        limits.append("A split/bonus occurred in the last 2 years; check whether price history is adjusted before reading returns.")
+        limits.append(
+            "A split/bonus occurred in the last 2 years; check whether price history is adjusted before reading returns."
+        )
 
     # Peers: same sector, nearest by market cap.
     peer_rows: list[dict[str, Any]] = []
@@ -189,7 +232,9 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
             pe = _pe(r["close"], _earnings(repo, r["symbol"]))
             peer_rows.append({**r, "pe": pe, "evidence": e_peer})
     else:
-        limits.append("No sector on record (only NIFTY 500 members are classified); peer comparison omitted.")
+        limits.append(
+            "No sector on record (only NIFTY 500 members are classified); peer comparison omitted."
+        )
 
     macro: dict[str, Any] = {}
     for code in ("USD_INR_EXCHANGE_RATE", "GSEC_10Y_YIELD", "CPI_INFLATION_YOY"):
@@ -197,20 +242,31 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
         if env.data:
             row = env.data[0]
             age = (last["trade_date"] - row["date"]).days
-            macro[code] = {"value": row["value"], "unit": row["unit"], "date": row["date"],
-                           "age_days": age, "evidence": ev.add(env, f"Macro series {code}")}
+            macro[code] = {
+                "value": row["value"],
+                "unit": row["unit"],
+                "date": row["date"],
+                "age_days": age,
+                "evidence": ev.add(env, f"Macro series {code}"),
+            }
             if age > 120:
                 limits.append(f"{code} is stale ({age} days older than the price data).")
 
     freshness = {}
     for ds in ("normalized_equity_ohlc", "quarterly_financials"):
         lin = repo.get_lineage(ds)
-        freshness[ds] = {k: lin.data[k] for k in ("row_count", "latest_data_date", "last_ingest_time")}
+        freshness[ds] = {
+            k: lin.data[k] for k in ("row_count", "latest_data_date", "last_ingest_time")
+        }
         ev.add(lin, f"Lineage for {ds}")
 
     valuation = {
-        "market_cap_cr": subject_cap, "pe": _pe(snapshot["close"], earn), "pe_basis": earn["basis"],
-        "eps_used": earn["eps"], "statement": earn["statement"], "latest_quarter": earn["latest_period"],
+        "market_cap_cr": subject_cap,
+        "pe": _pe(snapshot["close"], earn),
+        "pe_basis": earn["basis"],
+        "eps_used": earn["eps"],
+        "statement": earn["statement"],
+        "latest_quarter": earn["latest_period"],
         "evidence": e_fin,
     }
     peer_pes = [p["pe"] for p in peer_rows if p["pe"]]
@@ -219,10 +275,19 @@ def build_evidence_pack(repo: ClickHouseResearchRepository, query: str, peers: i
         valuation["peer_pe_count"] = len(peer_pes)
 
     return {
-        "instrument": {**inst, "evidence": e_id}, "snapshot": snapshot, "technicals": ind,
-        "valuation": valuation, "quarters": quarters, "quarters_evidence": e_fin,
-        "peers": peer_rows, "corporate_actions": ca.data, "corporate_actions_evidence": e_ca,
-        "macro": macro, "freshness": freshness, "limitations": limits, "evidence": ev.items,
+        "instrument": {**inst, "evidence": e_id},
+        "snapshot": snapshot,
+        "technicals": ind,
+        "valuation": valuation,
+        "quarters": quarters,
+        "quarters_evidence": e_fin,
+        "peers": peer_rows,
+        "corporate_actions": ca.data,
+        "corporate_actions_evidence": e_ca,
+        "macro": macro,
+        "freshness": freshness,
+        "limitations": limits,
+        "evidence": ev.items,
         "disclaimer": DISCLAIMER,
     }
 
@@ -243,47 +308,80 @@ def render_markdown(p: dict[str, Any]) -> str:
         f"- Close: INR {_f(s['close'], 2)} on {s['as_of']} [{s['evidence']}]",
         f"- 52-week range: {_f(s['low_52w'], 2)} - {_f(s['high_52w'], 2)}",
         f"- Returns: 1M {_f(s['return_1m_pct'])}% · 6M {_f(s['return_6m_pct'])}% · 1Y {_f(s['return_1y_pct'])}%",
-        f"- Market cap: INR {_f(v['market_cap_cr'], 0)} crore (derived)" if v["market_cap_cr"] else "- Market cap: n/a",
+        f"- Market cap: INR {_f(v['market_cap_cr'], 0)} crore (derived)"
+        if v["market_cap_cr"]
+        else "- Market cap: n/a",
         "",
         "## Valuation",
     ]
     if v["pe"]:
-        L.append(f"- P/E {v['pe']}x on EPS INR {_f(v['eps_used'], 2)} "
-                 f"({v['pe_basis']}, {v['statement']}, latest quarter {v['latest_quarter']}) [{v['evidence']}]")
+        L.append(
+            f"- P/E {v['pe']}x on EPS INR {_f(v['eps_used'], 2)} "
+            f"({v['pe_basis']}, {v['statement']}, latest quarter {v['latest_quarter']}) [{v['evidence']}]"
+        )
     else:
         L.append("- P/E not available.")
     if "peer_median_pe" in v:
         L.append(f"- Peer median P/E {v['peer_median_pe']}x across {v['peer_pe_count']} peers")
-    L += ["", "## Fundamentals (latest quarters)", "",
-          "| Quarter end | Revenue | Net profit | EPS | Total assets | Equity |", "|---|---|---|---|---|---|"]
+    L += [
+        "",
+        "## Fundamentals (latest quarters)",
+        "",
+        "| Quarter end | Revenue | Net profit | EPS | Total assets | Equity |",
+        "|---|---|---|---|---|---|",
+    ]
     for q in p["quarters"]:
-        L.append(f"| {q['period_end_date']} | {_f(q['revenue'], 0)} | {_f(q['profit_loss'], 0)} | "
-                 f"{_f(q['eps'], 2)} | {_f(q['total_assets'], 0)} | {_f(q['total_equity'], 0)} |")
+        L.append(
+            f"| {q['period_end_date']} | {_f(q['revenue'], 0)} | {_f(q['profit_loss'], 0)} | "
+            f"{_f(q['eps'], 2)} | {_f(q['total_assets'], 0)} | {_f(q['total_equity'], 0)} |"
+        )
     L.append(f"\nAmounts as reported (INR crore) [{p['quarters_evidence']}].")
     if t:
-        L += ["", "## Technicals", f"- SMA50 {t.get('sma_50', 'n/a')} · SMA200 {t.get('sma_200', 'n/a')} · "
-              f"EMA26 {t.get('ema_26', 'n/a')} · RSI14 {t.get('rsi_14', 'n/a')} (as of {t['as_of']}) [{t['evidence']}]"]
+        L += [
+            "",
+            "## Technicals",
+            f"- SMA50 {t.get('sma_50', 'n/a')} · SMA200 {t.get('sma_200', 'n/a')} · "
+            f"EMA26 {t.get('ema_26', 'n/a')} · RSI14 {t.get('rsi_14', 'n/a')} (as of {t['as_of']}) [{t['evidence']}]",
+        ]
         if t.get("sma_50") and t.get("sma_200"):
-            L.append(f"- Price is {'above' if s['close'] > t['sma_200'] else 'below'} the 200-day average; "
-                     f"50-day is {'above' if t['sma_50'] > t['sma_200'] else 'below'} the 200-day.")
+            L.append(
+                f"- Price is {'above' if s['close'] > t['sma_200'] else 'below'} the 200-day average; "
+                f"50-day is {'above' if t['sma_50'] > t['sma_200'] else 'below'} the 200-day."
+            )
     if p["peers"]:
-        L += ["", "## Peers (same sector, nearest market cap)", "",
-              "| Symbol | Company | Mkt cap (INR cr) | Close | P/E |", "|---|---|---|---|---|"]
+        L += [
+            "",
+            "## Peers (same sector, nearest market cap)",
+            "",
+            "| Symbol | Company | Mkt cap (INR cr) | Close | P/E |",
+            "|---|---|---|---|---|",
+        ]
         for r in p["peers"]:
-            L.append(f"| {r['symbol']} | {r['company_name']} | {_f(r['market_cap_cr'], 0)} | {_f(r['close'], 2)} | {_f(r['pe'])} |")
-        L.append(f"\nPeer P/E uses each company's own basis (trailing where 4 contiguous quarters exist, else run-rate) [{p['peers'][0]['evidence']}].")
+            L.append(
+                f"| {r['symbol']} | {r['company_name']} | {_f(r['market_cap_cr'], 0)} | {_f(r['close'], 2)} | {_f(r['pe'])} |"
+            )
+        L.append(
+            f"\nPeer P/E uses each company's own basis (trailing where 4 contiguous quarters exist, else run-rate) [{p['peers'][0]['evidence']}]."
+        )
     L += ["", "## Corporate actions (2 years)"]
-    L += [f"- {a['ex_date']}: {a['action_type']} - {a['purpose']}" for a in p["corporate_actions"][:8]] or ["- None recorded."]
+    L += [
+        f"- {a['ex_date']}: {a['action_type']} - {a['purpose']}" for a in p["corporate_actions"][:8]
+    ] or ["- None recorded."]
     if p["corporate_actions"]:
         L.append(f"[{p['corporate_actions_evidence']}]")
     if p["macro"]:
         L += ["", "## Macro backdrop"]
         for code, m in p["macro"].items():
-            L.append(f"- {code}: {_f(m['value'], 2)} {m['unit']} as of {m['date']} [{m['evidence']}]")
+            L.append(
+                f"- {code}: {_f(m['value'], 2)} {m['unit']} as of {m['date']} [{m['evidence']}]"
+            )
     L += ["", "## Data quality & limitations"]
     L += [f"- {x}" for x in p["limitations"]] or ["- No specific limitations detected."]
     for ds, f in p["freshness"].items():
         L.append(f"- {ds}: {f['row_count']:,} rows, latest data {f['latest_data_date']}")
     L += ["", "## Evidence", "", "| ID | Source | Data as of | What |", "|---|---|---|---|"]
-    L += [f"| {e['id']} | {e['dataset']} | {e['data_as_of'] or '-'} | {e['what']} |" for e in p["evidence"]]
+    L += [
+        f"| {e['id']} | {e['dataset']} | {e['data_as_of'] or '-'} | {e['what']} |"
+        for e in p["evidence"]
+    ]
     return "\n".join(L) + "\n"

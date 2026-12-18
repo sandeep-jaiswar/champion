@@ -20,11 +20,15 @@ class FakeResearchService:
 
     async def get_price_history(self, symbol, from_date, to_date, limit):
         self.calls.append(("prices", (symbol, from_date, to_date, limit)))
-        return ResearchPayload(data=[PriceRecord(symbol=symbol, trade_date=date(2026, 1, 2), close=101)])
+        return ResearchPayload(
+            data=[PriceRecord(symbol=symbol, trade_date=date(2026, 1, 2), close=101)]
+        )
 
     async def get_latest_price(self, symbol):
         self.calls.append(("latest", (symbol,)))
-        return ResearchPayload(data=PriceRecord(symbol=symbol, trade_date=date(2026, 1, 2), close=101))
+        return ResearchPayload(
+            data=PriceRecord(symbol=symbol, trade_date=date(2026, 1, 2), close=101)
+        )
 
     async def get_indicators(self, *args):
         self.calls.append(("indicators", args))
@@ -68,7 +72,11 @@ async def test_all_remaining_read_only_routes_use_service() -> None:
     assert (await list_indices(10, service)).data[0].name == "NIFTY50"
     assert (await get_index_constituents("nifty50", 10, service)).data[0].symbol == "INFY"
     assert [call[0] for call in service.calls] == [
-        "latest", "indicators", "actions", "indices", "constituents"
+        "latest",
+        "indicators",
+        "actions",
+        "indices",
+        "constituents",
     ]
 
 

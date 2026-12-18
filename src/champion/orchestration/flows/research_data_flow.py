@@ -86,8 +86,19 @@ def index_constituents_archive_flow(
     now = datetime.now(UTC).replace(tzinfo=None)
     client = _client()
     cols = [
-        "index_name", "symbol", "effective_date", "event_id", "event_time", "ingest_time",
-        "source", "schema_version", "isin", "company_name", "action", "industry", "metadata",
+        "index_name",
+        "symbol",
+        "effective_date",
+        "event_id",
+        "event_time",
+        "ingest_time",
+        "source",
+        "schema_version",
+        "isin",
+        "company_name",
+        "action",
+        "industry",
+        "metadata",
     ]
     loaded: dict[str, int] = {}
     for name in indices:
@@ -107,9 +118,19 @@ def index_constituents_archive_flow(
             continue
         rows = [
             [
-                name, r["Symbol"].strip(), effective_date, str(uuid4()), now, now,
-                "nse_archive", "index-archive-v1", r.get("ISIN Code"), r.get("Company Name"),
-                "ADD", r.get("Industry"), {"series": str(r.get("Series") or "")},
+                name,
+                r["Symbol"].strip(),
+                effective_date,
+                str(uuid4()),
+                now,
+                now,
+                "nse_archive",
+                "index-archive-v1",
+                r.get("ISIN Code"),
+                r.get("Company Name"),
+                "ADD",
+                r.get("Industry"),
+                {"series": str(r.get("Series") or "")},
             ]
             for r in df.to_dicts()
         ]
@@ -127,11 +148,17 @@ def compute_indicator_frame(df: pl.DataFrame) -> pl.DataFrame:
     exprs: list[pl.Expr] = []
     for w in SMA_WINDOWS:
         exprs.append(
-            pl.col("close").rolling_mean(window_size=w, min_periods=w).over("symbol").alias(f"sma_{w}")
+            pl.col("close")
+            .rolling_mean(window_size=w, min_periods=w)
+            .over("symbol")
+            .alias(f"sma_{w}")
         )
     for s in EMA_SPANS:
         exprs.append(
-            pl.col("close").ewm_mean(span=s, adjust=False, min_periods=s).over("symbol").alias(f"ema_{s}")
+            pl.col("close")
+            .ewm_mean(span=s, adjust=False, min_periods=s)
+            .over("symbol")
+            .alias(f"ema_{s}")
         )
     df = df.with_columns(exprs)
     df = df.with_columns(pl.col("close").diff().over("symbol").alias("_d"))
@@ -143,14 +170,19 @@ def compute_indicator_frame(df: pl.DataFrame) -> pl.DataFrame:
     )
     df = df.with_columns(
         [
-            pl.col("_up").ewm_mean(alpha=1 / RSI_WINDOW, adjust=False, min_periods=RSI_WINDOW)
-            .over("symbol").alias("_gain"),
-            pl.col("_dn").ewm_mean(alpha=1 / RSI_WINDOW, adjust=False, min_periods=RSI_WINDOW)
-            .over("symbol").alias("_loss"),
+            pl.col("_up")
+            .ewm_mean(alpha=1 / RSI_WINDOW, adjust=False, min_periods=RSI_WINDOW)
+            .over("symbol")
+            .alias("_gain"),
+            pl.col("_dn")
+            .ewm_mean(alpha=1 / RSI_WINDOW, adjust=False, min_periods=RSI_WINDOW)
+            .over("symbol")
+            .alias("_loss"),
         ]
     )
     return df.with_columns(
-        pl.when(pl.col("_loss") == 0).then(100.0)
+        pl.when(pl.col("_loss") == 0)
+        .then(100.0)
         .otherwise(100.0 - 100.0 / (1.0 + pl.col("_gain") / pl.col("_loss")))
         .alias("rsi_14")
     ).drop(["_d", "_up", "_dn", "_gain", "_loss"])
@@ -197,8 +229,15 @@ def features_indicators_flow(
         )
         skipped = before - len(out)
     now = datetime.now(UTC).replace(tzinfo=None)
-    cols = ["symbol", "trade_date", "feature_timestamp", "feature_version",
-            *[f"sma_{w}" for w in SMA_WINDOWS], *[f"ema_{s}" for s in EMA_SPANS], "rsi_14"]
+    cols = [
+        "symbol",
+        "trade_date",
+        "feature_timestamp",
+        "feature_version",
+        *[f"sma_{w}" for w in SMA_WINDOWS],
+        *[f"ema_{s}" for s in EMA_SPANS],
+        "rsi_14",
+    ]
     out = out.with_columns(
         [pl.lit(now).alias("feature_timestamp"), pl.lit("v2").alias("feature_version")]
     ).select(cols)

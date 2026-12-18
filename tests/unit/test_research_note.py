@@ -22,17 +22,31 @@ def q(d, eps, stmt="CONSOLIDATED"):
 
 def test_quarter_gaps_detects_missing_quarters():
     assert _quarter_gaps([date(2026, 9, 30), date(2026, 6, 30)]) == []
-    assert _quarter_gaps([date(2026, 6, 30), date(2025, 6, 30)]) == ["2025-09-30", "2025-12-31", "2026-03-31"]
+    assert _quarter_gaps([date(2026, 6, 30), date(2025, 6, 30)]) == [
+        "2025-09-30",
+        "2025-12-31",
+        "2026-03-31",
+    ]
 
 
 def test_trailing_requires_four_contiguous_quarters():
-    rows = [q(date(2026, 9, 30), 4), q(date(2026, 6, 30), 3), q(date(2026, 3, 31), 2), q(date(2025, 12, 31), 1)]
+    rows = [
+        q(date(2026, 9, 30), 4),
+        q(date(2026, 6, 30), 3),
+        q(date(2026, 3, 31), 2),
+        q(date(2025, 12, 31), 1),
+    ]
     e = _earnings(Repo(rows), "X")
     assert e["basis"] == "trailing_4q" and e["eps"] == 10
 
 
 def test_gap_falls_back_to_labelled_run_rate_not_silent_sum():
-    rows = [q(date(2026, 9, 30), 4), q(date(2026, 6, 30), 3), q(date(2025, 6, 30), 2), q(date(2024, 12, 31), 1)]
+    rows = [
+        q(date(2026, 9, 30), 4),
+        q(date(2026, 6, 30), 3),
+        q(date(2025, 6, 30), 2),
+        q(date(2024, 12, 31), 1),
+    ]
     e = _earnings(Repo(rows), "X")
     assert e["basis"] == "run_rate_latest_q_x4" and e["eps"] == 16
 

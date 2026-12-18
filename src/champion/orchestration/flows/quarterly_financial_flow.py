@@ -588,8 +588,11 @@ def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
 
     st = get_api_settings()
     client = clickhouse_connect.get_client(
-        host=st.clickhouse_host, port=st.clickhouse_port, username=st.clickhouse_user,
-        password=st.clickhouse_password, database=st.clickhouse_database,
+        host=st.clickhouse_host,
+        port=st.clickhouse_port,
+        username=st.clickhouse_user,
+        password=st.clickhouse_password,
+        database=st.clickhouse_database,
     )
     periods = pd.to_datetime(norm_df["period_end_date"], dayfirst=True, errors="coerce").dt.date
     valid = periods.dropna()
@@ -821,7 +824,9 @@ def quarterly_financials_etl_flow(
         if skip_existing:
             norm_df, skipped_existing = filter_already_ingested(norm_df)
             mlflow.log_metric("skipped_existing", skipped_existing)
-            logger.info("skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df))
+            logger.info(
+                "skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df)
+            )
 
         saved_files, index_to_path = download_quarterly_documents_task(norm_df=norm_df)
         mlflow.log_metric("documents_downloaded", len(saved_files))
