@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import "@sandeep-jaiswar/ui/styles.css";
 import "./globals.css";
 import { TerminalShell } from "@/components/TerminalShell";
 

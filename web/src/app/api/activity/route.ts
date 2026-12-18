@@ -106,31 +106,35 @@ export async function GET(req: NextRequest) {
         other_flags: string;
       }>(
         `
-        SELECT
-          as_of,
-          symbol,
-          series,
-          status,
-          gsm_stage,
-          asm_long_stage,
-          asm_short_stage,
-          esm_stage,
-          pledge_flag,
-          irp_flag,
-          loss_making_flag,
-          pe_over_50_flag,
-          other_flags
-        FROM surveillance_daily
-        WHERE as_of = (SELECT max(as_of) FROM surveillance_daily)
-          AND (
-            coalesce(gsm_stage, 0) > 0
-            OR coalesce(asm_long_stage, 0) > 0
-            OR coalesce(asm_short_stage, 0) > 0
-            OR coalesce(esm_stage, 0) > 0
-            OR coalesce(irp_flag, 0) > 0
-            OR coalesce(pledge_flag, 0) > 0
-          )
-          AND ({q:String} = '' OR upper(symbol) LIKE {pattern:String})
+        SELECT *
+        FROM (
+          SELECT
+            as_of,
+            symbol,
+            any(series) AS series,
+            argMax(status, ingest_time) AS status,
+            argMax(gsm_stage, ingest_time) AS gsm_stage,
+            argMax(asm_long_stage, ingest_time) AS asm_long_stage,
+            argMax(asm_short_stage, ingest_time) AS asm_short_stage,
+            argMax(esm_stage, ingest_time) AS esm_stage,
+            argMax(pledge_flag, ingest_time) AS pledge_flag,
+            argMax(irp_flag, ingest_time) AS irp_flag,
+            argMax(loss_making_flag, ingest_time) AS loss_making_flag,
+            argMax(pe_over_50_flag, ingest_time) AS pe_over_50_flag,
+            argMax(other_flags, ingest_time) AS other_flags
+          FROM surveillance_daily
+          WHERE as_of = (SELECT max(as_of) FROM surveillance_daily)
+            AND ({q:String} = '' OR upper(symbol) LIKE {pattern:String})
+          GROUP BY as_of, symbol
+        )
+        WHERE (
+          coalesce(gsm_stage, 0) > 0
+          OR coalesce(asm_long_stage, 0) > 0
+          OR coalesce(asm_short_stage, 0) > 0
+          OR coalesce(esm_stage, 0) > 0
+          OR coalesce(irp_flag, 0) > 0
+          OR coalesce(pledge_flag, 0) > 0
+        )
         ORDER BY
           coalesce(gsm_stage, 0) DESC,
           coalesce(irp_flag, 0) DESC,

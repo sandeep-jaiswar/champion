@@ -3,6 +3,16 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  NotificationBanner,
+  ProgressView,
+  TableCell,
+  TableSection,
+  TableView,
+} from "@sandeep-jaiswar/ui";
 import { CandlestickChart, IndicatorPoint, OhlcPoint } from "@/components/CandlestickChart";
 import { formatCompactINR, formatINR, formatNumber, formatPct, formatVolume } from "@/lib/format";
 
@@ -157,26 +167,25 @@ export default function SecurityDeepDivePage() {
           QUICK SWITCH:
         </span>
         {QUICK_TICKERS.map((sym) => (
-          <button
+          <Button
             key={sym}
-            type="button"
+            variant={symbol === sym ? "filled" : "bordered"}
+            size="sm"
             onClick={() => router.push(`/security/${sym}`)}
-            className={`px-2 py-0.5 font-label-ticker text-xs rounded border whitespace-nowrap transition-colors ${
-              symbol === sym
-                ? "bg-primary text-on-primary border-primary font-bold"
-                : "bg-surface-container-low text-on-surface-variant border-outline-variant hover:text-primary"
-            }`}
+            className="font-label-ticker whitespace-nowrap !min-h-[24px] !px-2"
           >
             {sym}
-          </button>
+          </Button>
         ))}
       </div>
 
-      {error && (
-        <div className="bg-error-container/30 border border-error text-error p-3 rounded font-label-ticker text-xs">
-          {error}
-        </div>
-      )}
+      <NotificationBanner
+        open={Boolean(error)}
+        tone="destructive"
+        title="SECURITY LOAD ERROR"
+        message={error ?? ""}
+        onDismiss={() => setError(null)}
+      />
 
       {/* Security Header Card */}
       <div className="bg-surface-container-low border border-outline-variant p-spacing-md flex flex-col md:flex-row justify-between items-start md:items-center gap-spacing-md">
@@ -186,24 +195,23 @@ export default function SecurityDeepDivePage() {
               {symbol} <span className="text-on-surface-variant font-normal">NSE EQ</span>
             </h1>
             {data?.profile?.isin && (
-              <span className="bg-surface-container-high border border-outline-variant px-spacing-xs py-spacing-2xs font-label-micro text-label-micro text-on-surface-variant">
+              <Badge tone="neutral" variant="outline" size="sm" className="font-label-micro">
                 {data.profile.isin}
-              </span>
+              </Badge>
             )}
             {data?.profile?.sector && (
-              <span className="bg-surface-container-high border border-outline-variant px-spacing-xs py-spacing-2xs font-label-micro text-label-micro text-primary">
+              <Badge tone="tint" variant="subtle" size="sm" className="font-label-micro">
                 {data.profile.sector.toUpperCase()}
-              </span>
+              </Badge>
             )}
             {survFlags.length > 0 ? (
-              <span className="bg-error-container/40 border border-error px-spacing-xs py-spacing-2xs font-label-micro text-label-micro text-error font-bold">
+              <Badge tone="destructive" variant="subtle" size="sm" className="font-label-micro">
                 SURV: {survFlags.join(" · ")}
-              </span>
+              </Badge>
             ) : (
-              <span className="flex items-center space-x-1 font-label-micro text-label-micro text-tertiary">
-                <span className="w-1.5 h-1.5 rounded-full bg-tertiary animate-pulse" />
-                <span>SURVEILLANCE CLEAN</span>
-              </span>
+              <Badge tone="success" variant="subtle" size="sm" className="font-label-micro">
+                SURVEILLANCE CLEAN
+              </Badge>
             )}
           </div>
           <div className="font-body-sm text-body-sm text-on-surface-variant">
@@ -317,9 +325,11 @@ export default function SecurityDeepDivePage() {
                 );
               })}
               {(!data?.delivery || data.delivery.length === 0) && (
-                <div className="py-4 text-center font-label-micro text-outline">
-                  NO DELIVERY RECORDS FOR THIS SYMBOL
-                </div>
+                <EmptyState
+                  compact
+                  title="No delivery records"
+                  description="No daily delivery data found for this equity."
+                />
               )}
             </div>
 
@@ -332,24 +342,26 @@ export default function SecurityDeepDivePage() {
                 </span>
               </div>
               {[
-                { label: "QUALITY", val: numFactor("quality_score"), color: "bg-tertiary" },
-                { label: "VALUE", val: numFactor("value_score"), color: "bg-primary" },
-                { label: "MOMENTUM", val: numFactor("momentum_score"), color: "bg-secondary" },
-                { label: "OWNERSHIP", val: numFactor("ownership_score"), color: "bg-tertiary-fixed-dim" },
+                { label: "QUALITY", val: numFactor("quality_score"), tint: "rgb(var(--color-tertiary))" },
+                { label: "VALUE", val: numFactor("value_score"), tint: "rgb(var(--color-primary))" },
+                { label: "MOMENTUM", val: numFactor("momentum_score"), tint: "rgb(var(--color-secondary))" },
+                { label: "OWNERSHIP", val: numFactor("ownership_score"), tint: "rgb(var(--color-tertiary-fixed-dim))" },
               ].map((item) => (
-                <div key={item.label} className="space-y-0.5">
+                <div
+                  key={item.label}
+                  className="space-y-1"
+                  style={{ "--ios-color-tint": item.tint } as React.CSSProperties}
+                >
                   <div className="flex justify-between font-label-micro text-label-micro">
                     <span className="text-on-surface-variant">{item.label}</span>
                     <span className="text-on-surface font-bold">
                       {item.val !== null ? item.val.toFixed(1) : "—"} / 100
                     </span>
                   </div>
-                  <div className="w-full h-1.5 bg-surface-container-highest rounded overflow-hidden">
-                    <div
-                      className={`h-full ${item.color}`}
-                      style={{ width: `${Math.min(100, Math.max(0, item.val ?? 0))}%` }}
-                    />
-                  </div>
+                  <ProgressView
+                    value={Math.min(1, Math.max(0, (item.val ?? 0) / 100))}
+                    aria-label={`${item.label} factor score`}
+                  />
                 </div>
               ))}
             </div>
@@ -426,7 +438,7 @@ export default function SecurityDeepDivePage() {
 
             {/* 52-Week Trading Range */}
             <div className="bg-surface-container border border-outline-variant p-spacing-xs col-span-2">
-              <div className="flex justify-between items-center">
+              <div className="flex justify-between items-center mb-2">
                 <span className="font-label-micro text-label-micro text-on-surface-variant uppercase">
                   52-WEEK TRADING RANGE
                 </span>
@@ -434,13 +446,8 @@ export default function SecurityDeepDivePage() {
                   {formatINR(low52)} - {formatINR(high52)}
                 </span>
               </div>
-              <div className="mt-2 w-full bg-surface-container-highest h-2 rounded relative">
-                <div
-                  className="absolute top-0 bottom-0 w-1.5 bg-primary rounded"
-                  style={{ left: `calc(${pos52}% - 3px)` }}
-                />
-              </div>
-              <div className="flex justify-between font-label-micro text-label-micro text-outline mt-1">
+              <ProgressView value={pos52 / 100} aria-label="52-week trading range position" />
+              <div className="flex justify-between font-label-micro text-label-micro text-outline mt-1.5">
                 <span>Low {formatINR(low52)}</span>
                 <span className="text-on-surface font-semibold">
                   {pos52.toFixed(0)}th %ile
@@ -491,9 +498,9 @@ export default function SecurityDeepDivePage() {
               <span className="font-headline-sm text-headline-sm font-bold text-on-surface uppercase">
                 OWNERSHIP STRUCTURE
               </span>
-              <span className="bg-tertiary/10 text-tertiary border border-tertiary/40 px-spacing-xs py-spacing-2xs font-label-micro text-label-micro font-bold">
+              <Badge tone="success" variant="outline" size="sm" className="font-label-micro">
                 {latestSh?.quarter_end_date ?? "N/A"}
-              </span>
+              </Badge>
             </div>
             <div className="font-body-sm text-body-sm text-on-surface-variant mb-spacing-sm">
               Exchange Quarterly Shareholding Filing
@@ -525,27 +532,35 @@ export default function SecurityDeepDivePage() {
                   </div>
                 )}
 
-                <div className="mt-3 border-t border-outline-variant/40 pt-2 space-y-1">
-                  <div className="font-label-micro text-label-micro text-on-surface-variant uppercase">
+                <div className="mt-3 border-t border-outline-variant/40 pt-2">
+                  <div className="font-label-micro text-label-micro text-on-surface-variant uppercase mb-1">
                     PROMOTER TREND
                   </div>
-                  {data.shareholding.slice(0, 4).map((q) => (
-                    <div
-                      key={q.quarter_end_date}
-                      className="flex justify-between font-label-numeric-sm text-label-numeric-sm"
-                    >
-                      <span className="text-outline">{q.quarter_end_date}</span>
-                      <span className="text-on-surface font-semibold">
-                        {(q.promoter_shareholding_percent ?? 0).toFixed(2)}%
-                      </span>
-                    </div>
-                  ))}
+                  <div className="ios-table-compact -mx-2">
+                    <TableView variant="plain">
+                      <TableSection>
+                        {data.shareholding.slice(0, 4).map((q) => (
+                          <TableCell
+                            key={q.quarter_end_date}
+                            title={<span className="text-outline font-label-numeric-sm">{q.quarter_end_date}</span>}
+                            detail={
+                              <span className="font-label-numeric-sm text-on-surface font-semibold">
+                                {(q.promoter_shareholding_percent ?? 0).toFixed(2)}%
+                              </span>
+                            }
+                          />
+                        ))}
+                      </TableSection>
+                    </TableView>
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="py-6 text-center font-label-micro text-outline">
-                NO SHAREHOLDING FILINGS AVAILABLE
-              </div>
+              <EmptyState
+                compact
+                title="No shareholding filings"
+                description="Quarterly exchange ownership data is unavailable."
+              />
             )}
           </div>
 
@@ -583,7 +598,10 @@ export default function SecurityDeepDivePage() {
               </thead>
               <tbody className="divide-y divide-outline-variant/40 font-label-numeric-sm text-label-numeric-sm">
                 {(data?.quarterlyFinancials ?? []).map((qf) => (
-                  <tr key={qf.period_end_date} className="hover:bg-surface-container">
+                  <tr
+                    key={`${qf.period_end_date}-${qf.statement_type}`}
+                    className="hover:bg-surface-container"
+                  >
                     <td className="py-1.5 px-3 text-on-surface font-semibold">
                       {qf.period_end_date}
                     </td>
@@ -610,8 +628,12 @@ export default function SecurityDeepDivePage() {
                 ))}
                 {(!data?.quarterlyFinancials || data.quarterlyFinancials.length === 0) && (
                   <tr>
-                    <td colSpan={6} className="p-4 text-center font-label-micro text-outline">
-                      NO QUARTERLY FINANCIALS AVAILABLE
+                    <td colSpan={6} className="p-4">
+                      <EmptyState
+                        compact
+                        title="No quarterly financials"
+                        description="No XBRL quarterly filings found for this symbol."
+                      />
                     </td>
                   </tr>
                 )}
@@ -636,9 +658,14 @@ export default function SecurityDeepDivePage() {
                 className="bg-surface-container border border-outline-variant/60 p-2 rounded flex justify-between items-start gap-2"
               >
                 <div className="min-w-0">
-                  <span className="font-label-micro text-label-micro text-primary font-bold">
-                    {ca.action_type ?? "CA"} · EX {ca.ex_date}
-                  </span>
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <Badge tone="tint" variant="subtle" size="sm" className="font-label-micro">
+                      {ca.action_type ?? "CA"}
+                    </Badge>
+                    <span className="font-label-micro text-label-micro text-on-surface-variant">
+                      EX {ca.ex_date}
+                    </span>
+                  </div>
                   <div className="font-body-sm text-on-surface truncate">
                     {ca.purpose ?? "Corporate Action"}
                   </div>
@@ -657,9 +684,19 @@ export default function SecurityDeepDivePage() {
                 className="bg-surface-container-lowest border border-outline-variant/60 p-2 rounded flex justify-between items-center gap-2"
               >
                 <div className="min-w-0">
-                  <span className="font-label-micro text-label-micro text-secondary">
-                    {deal.deal_type} {deal.transaction_type} · {deal.deal_date}
-                  </span>
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <Badge
+                      tone={deal.transaction_type === "BUY" ? "success" : "destructive"}
+                      variant="subtle"
+                      size="sm"
+                      className="font-label-micro"
+                    >
+                      {deal.deal_type} {deal.transaction_type}
+                    </Badge>
+                    <span className="font-label-micro text-label-micro text-on-surface-variant">
+                      {deal.deal_date}
+                    </span>
+                  </div>
                   <div className="font-body-sm text-on-surface truncate">
                     {deal.client_name ?? "Institutional Client"}
                   </div>
@@ -671,9 +708,11 @@ export default function SecurityDeepDivePage() {
             ))}
 
             {!data?.corporateActions?.length && !data?.bulkBlockDeals?.length && (
-              <div className="py-6 text-center font-label-micro text-outline">
-                NO RECENT CORPORATE ACTIONS OR BULK/BLOCK DEALS
-              </div>
+              <EmptyState
+                compact
+                title="No recent disclosures"
+                description="No recent corporate actions or bulk/block deals found."
+              />
             )}
           </div>
         </section>

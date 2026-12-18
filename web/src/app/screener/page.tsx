@@ -2,6 +2,22 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import {
+  ActivityIndicator,
+  Badge,
+  Button,
+  DownChevron,
+  EmptyState,
+  NotificationBanner,
+  Popover,
+  ProgressView,
+  SegmentedControl,
+  Switch,
+  TableCell,
+  TableSection,
+  TableView,
+  TextField,
+} from "@sandeep-jaiswar/ui";
 import { downloadCSV, formatCompactINR, formatNumber, formatPct } from "@/lib/format";
 
 interface ScreenerResponse {
@@ -81,6 +97,7 @@ export default function ScreenerPage() {
 
   const [data, setData] = useState<ScreenerResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -136,10 +153,19 @@ export default function ScreenerPage() {
         s.blend_score?.toFixed(1) ?? "",
       ])
     );
+    setExportNotice(`Exported ${data.stocks.length} ranked stocks (${style.toUpperCase()}).`);
   };
 
   return (
     <main className="w-full max-w-[1720px] mx-auto p-spacing-sm md:p-spacing-md space-y-spacing-md">
+      <NotificationBanner
+        open={Boolean(exportNotice)}
+        tone="success"
+        title="SCREENER EXPORTED"
+        message={exportNotice ?? ""}
+        duration={2600}
+        onDismiss={() => setExportNotice(null)}
+      />
       {/* Executive Universe Banner */}
       <section className="bg-surface-container-low border border-outline-variant p-spacing-md">
         <div className="flex flex-col lg:flex-row justify-between lg:items-center gap-spacing-md border-b border-outline-variant pb-spacing-md mb-spacing-md">
@@ -148,17 +174,17 @@ export default function ScreenerPage() {
               <span className="font-label-micro text-label-micro text-on-surface-variant uppercase tracking-wider">
                 POINT-IN-TIME QUANT UNIVERSE
               </span>
-              <span className="bg-surface-container-highest px-spacing-xs py-spacing-2xs text-secondary font-label-micro text-label-micro uppercase border border-outline-variant">
+              <Badge tone="neutral" variant="outline" size="sm" className="font-label-micro">
                 AS OF {data?.summary?.as_of ?? "2026-12-16"}
-              </span>
+              </Badge>
             </div>
             <div className="flex items-baseline gap-spacing-md flex-wrap">
               <span className="font-headline-lg text-headline-lg font-bold text-on-surface tracking-tight font-label-numeric-lg">
                 {data?.summary?.universe_count?.toLocaleString("en-IN") ?? "—"} LIQUID EQUITIES
               </span>
-              <span className="inline-flex items-center px-spacing-xs py-spacing-2xs bg-tertiary-container/10 border border-tertiary/30 text-tertiary font-label-numeric-md text-label-numeric-md font-bold">
+              <Badge tone="success" variant="subtle" size="sm" className="font-label-numeric-md font-bold">
                 {data?.summary?.pct_above_200sma ?? "—"}% ABOVE 200-SMA
-              </span>
+              </Badge>
             </div>
           </div>
 
@@ -197,8 +223,11 @@ export default function ScreenerPage() {
                   {surv?.clean ?? "—"} / {surv?.total ?? "—"}
                 </span>
               </div>
-              <div className="w-full bg-surface-container-highest h-1 mt-spacing-2xs overflow-hidden">
-                <div className="bg-primary h-full" style={{ width: `${cleanPct}%` }} />
+              <div className="mt-spacing-2xs">
+                <ProgressView
+                  value={cleanPct / 100}
+                  aria-label="Universe Surveillance Clean Percentage"
+                />
               </div>
             </div>
           </div>
@@ -206,76 +235,96 @@ export default function ScreenerPage() {
 
         {/* Filter Controls */}
         <div className="flex flex-wrap items-center justify-between gap-spacing-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={basis}
-              onChange={(e) => setBasis(e.target.value)}
-              className="bg-surface-container border border-outline-variant px-2 py-1 text-xs font-label-ticker text-on-surface rounded outline-none"
-            >
-              <option value="CONSOLIDATED">CONSOLIDATED</option>
-              <option value="STANDALONE">STANDALONE</option>
-            </select>
-            <select
-              value={sector}
-              onChange={(e) => setSector(e.target.value)}
-              className="bg-surface-container border border-outline-variant px-2 py-1 text-xs font-label-ticker text-on-surface rounded outline-none max-w-[200px]"
-            >
-              <option value="">ALL SECTORS</option>
-              {(data?.sectorsList ?? []).map((sec) => (
-                <option key={sec} value={sec}>
-                  {sec}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              value={minMcap}
-              onChange={(e) => setMinMcap(e.target.value)}
-              placeholder="Min Mcap (Cr)"
-              className="w-28 bg-surface-container-lowest border border-outline-variant px-2 py-1 text-xs font-label-numeric-sm text-on-surface rounded outline-none"
-              title="Min Market Cap (₹ Cr)"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="w-56">
+              <SegmentedControl
+                aria-label="Financial Statement Basis"
+                value={basis}
+                onValueChange={setBasis}
+                options={[
+                  { value: "CONSOLIDATED", label: "CONSOLIDATED" },
+                  { value: "STANDALONE", label: "STANDALONE" },
+                ]}
+              />
+            </div>
+            <Popover
+              placement="bottom-start"
+              trigger={
+                <Button
+                  variant="bordered"
+                  size="sm"
+                  trailingIcon={<DownChevron />}
+                  className="font-label-ticker !min-h-[28px] max-w-[200px]"
+                >
+                  <span className="truncate">{sector || "ALL SECTORS"}</span>
+                </Button>
+              }
+              items={[
+                { label: "ALL SECTORS", onSelect: () => setSector("") },
+                ...(data?.sectorsList ?? []).map((sec) => ({
+                  label: sec,
+                  onSelect: () => setSector(sec),
+                })),
+              ]}
             />
-            <input
-              type="number"
-              value={maxPe}
-              onChange={(e) => setMaxPe(e.target.value)}
-              placeholder="Max P/E"
-              className="w-24 bg-surface-container-lowest border border-outline-variant px-2 py-1 text-xs font-label-numeric-sm text-on-surface rounded outline-none"
-            />
-            <input
-              type="number"
-              value={minRoe}
-              onChange={(e) => setMinRoe(e.target.value)}
-              placeholder="Min ROE %"
-              className="w-24 bg-surface-container-lowest border border-outline-variant px-2 py-1 text-xs font-label-numeric-sm text-on-surface rounded outline-none"
-            />
-            <label className="inline-flex items-center gap-1 text-xs font-label-micro text-on-surface-variant cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="w-32">
+              <TextField
+                type="number"
+                value={minMcap}
+                onValueChange={setMinMcap}
+                placeholder="Min Mcap (Cr)"
+                aria-label="Minimum Market Cap in Crore"
+                className="ios-text-field--compact"
+              />
+            </div>
+            <div className="w-28">
+              <TextField
+                type="number"
+                value={maxPe}
+                onValueChange={setMaxPe}
+                placeholder="Max P/E"
+                aria-label="Maximum Trailing P/E"
+                className="ios-text-field--compact"
+              />
+            </div>
+            <div className="w-28">
+              <TextField
+                type="number"
+                value={minRoe}
+                onValueChange={setMinRoe}
+                placeholder="Min ROE %"
+                aria-label="Minimum Return on Equity Percent"
+                className="ios-text-field--compact"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs font-label-micro text-on-surface-variant cursor-pointer">
+              <Switch
                 checked={aboveSma200}
-                onChange={(e) => setAboveSma200(e.target.checked)}
-                className="accent-amber-400"
+                onCheckedChange={setAboveSma200}
+                aria-label="Filter above 200-SMA"
+                className="scale-75 origin-left -mr-2"
               />
-              ABOVE 200-SMA
+              <span>ABOVE 200-SMA</span>
             </label>
-            <label className="inline-flex items-center gap-1 text-xs font-label-micro text-on-surface-variant cursor-pointer">
-              <input
-                type="checkbox"
+            <label className="inline-flex items-center gap-1.5 text-xs font-label-micro text-on-surface-variant cursor-pointer">
+              <Switch
                 checked={cleanOnly}
-                onChange={(e) => setCleanOnly(e.target.checked)}
-                className="accent-emerald-400"
+                onCheckedChange={setCleanOnly}
+                aria-label="Exclude ASM and GSM surveillance stocks"
+                className="scale-75 origin-left -mr-2"
               />
-              EXCLUDE ASM/GSM
+              <span>EXCLUDE ASM/GSM</span>
             </label>
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="filled"
+            size="sm"
             onClick={exportCsv}
-            className="bg-primary-container text-surface-container-lowest px-spacing-md py-spacing-xs font-headline-sm text-label-ticker font-bold tracking-wider hover:opacity-90 rounded"
+            className="font-headline-sm text-label-ticker font-bold tracking-wider"
           >
             EXPORT CSV
-          </button>
+          </Button>
         </div>
       </section>
 
@@ -290,31 +339,43 @@ export default function ScreenerPage() {
             </span>
             <span className="font-label-micro text-label-micro text-on-surface-variant">1Y WINDOW</span>
           </div>
-          <div className="space-y-spacing-sm">
-            <div className="flex justify-between items-center py-spacing-xs border-b border-outline-variant/40">
-              <span className="text-on-surface font-body-sm">Avg 1Y Volatility</span>
-              <span className="text-primary font-label-numeric-md font-bold">
-                {data?.summary?.avg_vol_1y ?? "—"}%
-              </span>
-            </div>
-            <div className="flex justify-between items-center py-spacing-xs border-b border-outline-variant/40">
-              <span className="text-on-surface font-body-sm">Avg 1Y Max Drawdown</span>
-              <span className="text-error font-label-numeric-md font-bold">
-                {data?.summary?.avg_dd_1y ?? "—"}%
-              </span>
-            </div>
-            <div className="flex justify-between items-center py-spacing-xs border-b border-outline-variant/40">
-              <span className="text-on-surface font-body-sm">Above 200-SMA Breadth</span>
-              <span className="text-tertiary font-label-numeric-md font-bold">
-                {data?.summary?.pct_above_200sma ?? "—"}%
-              </span>
-            </div>
-            <div className="flex justify-between items-center py-spacing-xs">
-              <span className="text-on-surface font-body-sm">Matched Screen Results</span>
-              <span className="text-secondary font-label-numeric-md font-bold">
-                {data?.stocks?.length ?? 0} ROWS
-              </span>
-            </div>
+          <div className="ios-table-compact -mx-2">
+            <TableView variant="plain">
+              <TableSection>
+                <TableCell
+                  title="Avg 1Y Volatility"
+                  detail={
+                    <span className="text-primary font-label-numeric-md font-bold">
+                      {data?.summary?.avg_vol_1y ?? "—"}%
+                    </span>
+                  }
+                />
+                <TableCell
+                  title="Avg 1Y Max Drawdown"
+                  detail={
+                    <span className="text-error font-label-numeric-md font-bold">
+                      {data?.summary?.avg_dd_1y ?? "—"}%
+                    </span>
+                  }
+                />
+                <TableCell
+                  title="Above 200-SMA Breadth"
+                  detail={
+                    <span className="text-tertiary font-label-numeric-md font-bold">
+                      {data?.summary?.pct_above_200sma ?? "—"}%
+                    </span>
+                  }
+                />
+                <TableCell
+                  title="Matched Screen Results"
+                  detail={
+                    <span className="text-secondary font-label-numeric-md font-bold">
+                      {data?.stocks?.length ?? 0} ROWS
+                    </span>
+                  }
+                />
+              </TableSection>
+            </TableView>
           </div>
         </div>
 
@@ -329,19 +390,20 @@ export default function ScreenerPage() {
           </div>
           <div className="space-y-2.5 my-auto">
             {[
-              { label: "Quality Mean", val: data?.summary?.avg_quality ?? 0, color: "bg-tertiary" },
-              { label: "Value Mean", val: data?.summary?.avg_value ?? 0, color: "bg-primary" },
-              { label: "Momentum Mean", val: data?.summary?.avg_momentum ?? 0, color: "bg-secondary" },
-              { label: "Ownership Mean", val: data?.summary?.avg_ownership ?? 0, color: "bg-tertiary-fixed-dim" },
+              { label: "Quality Mean", val: data?.summary?.avg_quality ?? 0, tint: "rgb(var(--color-tertiary))" },
+              { label: "Value Mean", val: data?.summary?.avg_value ?? 0, tint: "rgb(var(--color-primary))" },
+              { label: "Momentum Mean", val: data?.summary?.avg_momentum ?? 0, tint: "rgb(var(--color-secondary))" },
+              { label: "Ownership Mean", val: data?.summary?.avg_ownership ?? 0, tint: "rgb(var(--color-tertiary-fixed-dim))" },
             ].map((f) => (
-              <div key={f.label}>
-                <div className="flex justify-between font-label-micro mb-0.5">
+              <div key={f.label} style={{ "--ios-color-tint": f.tint } as React.CSSProperties}>
+                <div className="flex justify-between font-label-micro mb-1">
                   <span className="text-on-surface">{f.label}</span>
                   <span className="text-on-surface font-bold">{f.val}</span>
                 </div>
-                <div className="w-full bg-surface-container-highest h-2 rounded overflow-hidden">
-                  <div className={`h-full ${f.color}`} style={{ width: `${Math.min(100, f.val)}%` }} />
-                </div>
+                <ProgressView
+                  value={Math.min(1, Math.max(0, f.val / 100))}
+                  aria-label={f.label}
+                />
               </div>
             ))}
           </div>
@@ -366,22 +428,32 @@ export default function ScreenerPage() {
               />
             ))}
           </div>
-          <div className="space-y-1 font-label-numeric-sm text-label-numeric-sm">
-            {(data?.sectorDistribution ?? []).map((sec, idx) => (
-              <div
-                key={sec.sector}
-                className="flex items-center justify-between py-0.5 border-b border-outline-variant/30 last:border-0"
-              >
-                <div className="flex items-center gap-1.5 min-w-0 pr-2">
-                  <span className={`w-2 h-2 shrink-0 ${sectorColors[idx % sectorColors.length]}`} />
-                  <span className="text-on-surface font-body-sm truncate">{sec.sector}</span>
-                </div>
-                <span className="font-bold text-on-surface shrink-0">
-                  {sec.stock_count}{" "}
-                  <span className="text-outline text-[10px]">({sec.avg_blend})</span>
-                </span>
-              </div>
-            ))}
+          <div className="ios-table-compact -mx-2">
+            <TableView variant="plain">
+              <TableSection>
+                {(data?.sectorDistribution ?? []).map((sec, idx) => (
+                  <TableCell
+                    key={sec.sector}
+                    onPress={() => setSector(sector === sec.sector ? "" : sec.sector)}
+                    accessory={sector === sec.sector ? "checkmark" : "none"}
+                    icon={
+                      <span
+                        className={`w-2.5 h-2.5 rounded-sm inline-block ${
+                          sectorColors[idx % sectorColors.length]
+                        }`}
+                      />
+                    }
+                    title={<span className="font-body-sm truncate">{sec.sector}</span>}
+                    detail={
+                      <span className="font-label-numeric-sm font-bold text-on-surface">
+                        {sec.stock_count}{" "}
+                        <span className="text-outline text-[10px]">({sec.avg_blend})</span>
+                      </span>
+                    }
+                  />
+                ))}
+              </TableSection>
+            </TableView>
           </div>
         </div>
 
@@ -455,21 +527,13 @@ export default function ScreenerPage() {
               TOP {data?.stocks?.length ?? 0} BY {style.toUpperCase()}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-spacing-xs font-label-ticker text-label-ticker">
-            {STYLES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStyle(s.id)}
-                className={`px-spacing-sm py-spacing-xs border transition-colors ${
-                  style === s.id
-                    ? "bg-surface-container-highest text-primary border-primary font-bold"
-                    : "bg-surface-container-lowest text-on-surface-variant border-outline-variant hover:text-on-surface"
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
+          <div className="w-full sm:w-auto min-w-[360px]">
+            <SegmentedControl
+              aria-label="Factor Ranking Style"
+              value={style}
+              onValueChange={setStyle}
+              options={STYLES.map((s) => ({ value: s.id, label: s.label }))}
+            />
           </div>
         </div>
 
@@ -490,7 +554,20 @@ export default function ScreenerPage() {
               {loading && !data ? (
                 <tr>
                   <td colSpan={7} className="p-6 text-center text-on-surface-variant font-label-micro">
-                    RANKING FACTOR SNAPSHOT IN CLICKHOUSE...
+                    <div className="inline-flex items-center gap-2">
+                      <ActivityIndicator size="sm" label="Ranking factor snapshot in ClickHouse" />
+                      <span>RANKING FACTOR SNAPSHOT IN CLICKHOUSE...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : (data?.stocks ?? []).length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-4">
+                    <EmptyState
+                      compact
+                      title="No equities match screen"
+                      description="Relax Min Market Cap, Max P/E, Min ROE, or sector filters."
+                    />
                   </td>
                 </tr>
               ) : (
@@ -513,9 +590,9 @@ export default function ScreenerPage() {
                           <div className="font-label-ticker text-label-ticker font-bold text-on-surface group-hover:text-primary">
                             {row.symbol}{" "}
                             {row.asm_flag === 1 && (
-                              <span className="text-[9px] text-error border border-error/40 px-1 ml-1">
+                              <Badge tone="destructive" variant="outline" size="sm" className="ml-1">
                                 SURV
-                              </span>
+                              </Badge>
                             )}
                           </div>
                           <div className="font-body-sm text-body-sm text-outline truncate max-w-[200px]">
@@ -554,18 +631,18 @@ export default function ScreenerPage() {
                     </td>
                     <td className="p-spacing-md text-center">
                       <div className="inline-flex gap-1 font-label-micro">
-                        <span className="px-1 py-0.5 bg-surface-container-highest text-tertiary rounded">
+                        <Badge tone="success" variant="subtle" size="sm">
                           {row.quality_score?.toFixed(0) ?? "—"}
-                        </span>
-                        <span className="px-1 py-0.5 bg-surface-container-highest text-primary rounded">
+                        </Badge>
+                        <Badge tone="tint" variant="subtle" size="sm">
                           {row.value_score?.toFixed(0) ?? "—"}
-                        </span>
-                        <span className="px-1 py-0.5 bg-surface-container-highest text-secondary rounded">
+                        </Badge>
+                        <Badge tone="neutral" variant="subtle" size="sm">
                           {row.momentum_score?.toFixed(0) ?? "—"}
-                        </span>
-                        <span className="px-1 py-0.5 bg-surface-container-highest text-on-surface rounded">
+                        </Badge>
+                        <Badge tone="neutral" variant="outline" size="sm">
                           {row.ownership_score?.toFixed(0) ?? "—"}
-                        </span>
+                        </Badge>
                       </div>
                     </td>
                     <td className="p-spacing-md text-right">

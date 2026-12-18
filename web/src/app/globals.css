@@ -127,6 +127,54 @@
   direction: ltr;
 }
 
+.ios-theme {
+  background-color: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.ios-search {
+  border-radius: 0.25rem;
+}
+
+.ios-text-field--compact .ios-text-field__control {
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: var(--ios-radius-md);
+}
+
+.ios-text-field--compact .ios-text-field__input {
+  font-size: 12px;
+}
+
+.ios-popover__list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.ios-table-compact .ios-table__rows {
+  background-color: transparent;
+  border-top: 0;
+  border-bottom: 0;
+}
+
+.ios-table-compact .ios-table__row + .ios-table__row {
+  margin-left: 0;
+  border-top-color: var(--grid-line);
+}
+
+.ios-table-compact .ios-table__cell {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.ios-table-compact .ios-table__title,
+.ios-table-compact .ios-table__trailing {
+  font-size: 12px;
+}
+
 .terminal-grid {
   background-size: 24px 24px;
   background-image:

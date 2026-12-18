@@ -232,14 +232,15 @@ export async function GET(
         `
         SELECT
           quarter_end_date,
-          promoter_shareholding_percent,
-          pledged_promoter_shares_percent,
-          public_shareholding_percent,
-          fii_shareholding_percent,
-          dii_shareholding_percent,
-          mutual_fund_shareholding_percent
+          argMax(promoter_shareholding_percent, ingest_time) AS promoter_shareholding_percent,
+          argMax(pledged_promoter_shares_percent, ingest_time) AS pledged_promoter_shares_percent,
+          argMax(public_shareholding_percent, ingest_time) AS public_shareholding_percent,
+          argMax(fii_shareholding_percent, ingest_time) AS fii_shareholding_percent,
+          argMax(dii_shareholding_percent, ingest_time) AS dii_shareholding_percent,
+          argMax(mutual_fund_shareholding_percent, ingest_time) AS mutual_fund_shareholding_percent
         FROM shareholding_pattern FINAL
         WHERE symbol = {symbol:String}
+        GROUP BY quarter_end_date
         ORDER BY quarter_end_date DESC
         LIMIT 6
       `,

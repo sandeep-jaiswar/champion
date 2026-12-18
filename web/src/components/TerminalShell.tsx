@@ -1,8 +1,22 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import {
+  ActivityIndicator,
+  Badge,
+  Button,
+  EmptyState,
+  ModalSheet,
+  SearchBar,
+  TabBar,
+  TableCell,
+  TableSection,
+  TableView,
+  ThemeProvider,
+} from "@sandeep-jaiswar/ui";
+import { CHAMPION_DARK_THEME, CHAMPION_LIGHT_THEME } from "@/lib/ui-theme";
 
 interface TickerTapeItem {
   label: string;
@@ -161,8 +175,37 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
         { label: "IN 10Y G-SEC", value: "7.28%", delta: "YIELD", isPositive: null },
       ];
 
+  const activeTabId = useMemo(
+    () => NAV_ITEMS.find((item) => item.match(pathname))?.href ?? "/",
+    [pathname]
+  );
+
+  const tabBarItems = useMemo(
+    () =>
+      NAV_ITEMS.map((item) => {
+        const active = item.href === activeTabId;
+        return {
+          id: item.href,
+          label: item.label,
+          icon: (
+            <span
+              className="material-symbols-outlined text-[20px]"
+              style={active ? { fontVariationSettings: "'FILL' 1" } : undefined}
+            >
+              {item.icon}
+            </span>
+          ),
+        };
+      }),
+    [activeTabId]
+  );
+
   return (
-    <>
+    <ThemeProvider
+      colorScheme={isDark ? "dark" : "light"}
+      theme={isDark ? CHAMPION_DARK_THEME : CHAMPION_LIGHT_THEME}
+      className="flex-1 flex flex-col"
+    >
       <header className="bg-surface-container-lowest border-b border-outline-variant sticky top-0 z-40">
         {/* Telemetry Status Rail */}
         <div className="flex items-center justify-between px-spacing-md py-1 border-b border-outline-variant/40 bg-surface-dim">
@@ -184,27 +227,31 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center space-x-spacing-xs shrink-0">
-            <button
-              type="button"
+            <Button
+              variant="bordered"
+              size="sm"
               onClick={toggleTheme}
               aria-label="Toggle Light/Dark Theme"
               title="Toggle Light / Dark Theme"
-              className="inline-flex items-center gap-1 font-label-micro text-label-micro bg-surface-container-high px-1.5 py-0.5 rounded text-primary hover:text-on-surface border border-outline-variant/60 transition-colors"
+              leadingIcon={
+                <span className="material-symbols-outlined text-[13px]">
+                  {isDark ? "light_mode" : "dark_mode"}
+                </span>
+              }
+              className="font-label-micro !min-h-[24px] !px-2"
             >
-              <span className="material-symbols-outlined text-[12px]">
-                {isDark ? "light_mode" : "dark_mode"}
-              </span>
-              <span>{isDark ? "DARK" : "LIGHT"}</span>
-            </button>
-            <button
-              type="button"
+              {isDark ? "DARK" : "LIGHT"}
+            </Button>
+            <Button
+              variant="bordered"
+              size="sm"
               onClick={() => setIsIST((v) => !v)}
-              className="font-label-micro text-label-micro bg-surface-container-high px-1.5 py-0.5 rounded text-secondary hover:text-primary transition-colors"
               title="Toggle IST / UTC Clock"
+              className="font-label-micro !min-h-[24px] !px-2"
             >
               {isIST ? "IST" : "UTC"}
-            </button>
-            <span className="font-label-micro text-label-micro text-on-surface tabular-nums">
+            </Button>
+            <span className="font-label-micro text-label-micro text-on-surface tabular-nums pl-1">
               {clock}
             </span>
           </div>
@@ -240,27 +287,24 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           {/* Command Trigger & Search */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="bordered"
+              size="sm"
               onClick={() => setSearchOpen(true)}
-              className="hidden sm:flex items-center bg-surface-container border border-outline-variant hover:border-primary px-2 py-0.5 rounded transition-colors"
+              className="hidden sm:inline-flex font-label-ticker !min-h-[28px] !px-2.5"
             >
-              <span className="font-label-micro text-label-micro text-primary-container mr-1">
-                &gt;
-              </span>
-              <span className="font-label-ticker text-label-ticker text-on-surface-variant whitespace-nowrap pr-2 text-left">
-                SEARCH / SYMBOL (/)
-              </span>
-            </button>
-            <button
-              type="button"
+              &gt; SEARCH / SYMBOL (/)
+            </Button>
+            <Button
+              variant="plain"
+              size="sm"
               aria-label="Search Symbols"
               onClick={() => setSearchOpen(true)}
-              className="p-1 text-on-surface-variant hover:text-primary hover:bg-surface-container rounded transition-colors"
+              className="!min-h-[28px] !px-1.5"
             >
               <span className="material-symbols-outlined">search</span>
-            </button>
+            </Button>
           </div>
         </div>
       </header>
@@ -277,18 +321,21 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
                     <span className="font-label-numeric-sm text-label-numeric-sm text-on-surface">
                       {item.value}
                     </span>
-                    <span
-                      className={`font-label-micro text-label-micro bg-surface-container px-1 py-0.5 rounded ${
+                    <Badge
+                      size="sm"
+                      variant="subtle"
+                      tone={
                         item.isPositive === true
-                          ? "text-tertiary"
+                          ? "success"
                           : item.isPositive === false
-                            ? "text-error"
-                            : "text-secondary"
-                      }`}
+                            ? "destructive"
+                            : "neutral"
+                      }
+                      className="font-label-micro"
                     >
                       {item.isPositive === true ? "▲ " : item.isPositive === false ? "▼ " : ""}
                       {item.delta}
-                    </span>
+                    </Badge>
                   </span>
                   <span className="text-outline-variant">/</span>
                 </React.Fragment>
@@ -301,105 +348,96 @@ export function TerminalShell({ children }: { children: React.ReactNode }) {
       {children}
 
       {/* Mobile Bottom Dock Navigation */}
-      <nav className="fixed bottom-0 left-0 w-full z-50 flex justify-around items-center px-spacing-xs py-spacing-xs bg-surface-container-lowest border-t border-outline-variant md:hidden">
-        {NAV_ITEMS.map((item) => {
-          const active = item.match(pathname);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`flex flex-col items-center justify-center pt-spacing-xs px-2 flex-1 active:scale-95 transition-transform duration-100 ${
-                active
-                  ? "text-primary border-t-2 border-primary font-bold"
-                  : "text-on-surface-variant hover:text-primary hover:bg-surface-container"
-              }`}
-            >
-              <span
-                className="material-symbols-outlined"
-                style={active ? { fontVariationSettings: "'FILL' 1" } : undefined}
-              >
-                {item.icon}
-              </span>
-              <span className="font-label-ticker text-[10px] uppercase mt-0.5">{item.label}</span>
-            </Link>
-          );
-        })}
-      </nav>
+      <div className="fixed bottom-0 left-0 w-full z-50 md:hidden">
+        <TabBar
+          aria-label="Primary Terminal Navigation"
+          items={tabBarItems}
+          value={activeTabId}
+          onValueChange={(href) => router.push(href)}
+        />
+      </div>
 
       {/* Command / Symbol Search Modal */}
-      {searchOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-surface-container-lowest/85 backdrop-blur-sm flex items-start justify-center pt-16 p-4"
-          onClick={() => setSearchOpen(false)}
-        >
-          <div
-            className="w-full max-w-xl bg-surface-container-low border border-outline-variant rounded-lg shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <ModalSheet
+        open={searchOpen}
+        title="SEARCH SYMBOL"
+        size="lg"
+        onDismiss={() => setSearchOpen(false)}
+        header={
+          <div className="flex flex-col border-b border-outline-variant bg-surface-container-lowest">
             <div className="h-1 bg-primary-container w-full" />
-            <div className="flex items-center px-3 py-2.5 border-b border-outline-variant gap-2 bg-surface-container-lowest">
-              <span className="font-label-ticker text-primary">&gt;</span>
-              <input
-                autoFocus
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && results.length > 0) {
-                    setSearchOpen(false);
-                    router.push(`/security/${encodeURIComponent(results[0].symbol)}`);
-                  }
-                }}
-                placeholder="Type NSE symbol or company name (e.g. RELIANCE, SBIN, TCS, INFY)..."
-                className="flex-1 bg-transparent border-0 text-on-surface font-label-ticker text-sm focus:outline-none placeholder:text-outline"
-              />
-              <button
-                type="button"
+            <div className="flex items-center gap-2 pr-2">
+              <div className="flex-1">
+                <SearchBar
+                  autoFocus
+                  value={query}
+                  onValueChange={setQuery}
+                  cancelable={false}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && results.length > 0) {
+                      setSearchOpen(false);
+                      router.push(`/security/${encodeURIComponent(results[0].symbol)}`);
+                    }
+                  }}
+                  placeholder="Type NSE symbol or company name (RELIANCE, SBIN, TCS, INFY)..."
+                  className="!bg-transparent !border-0"
+                />
+              </div>
+              <Button
+                variant="bordered"
+                size="sm"
                 onClick={() => setSearchOpen(false)}
-                className="text-on-surface-variant hover:text-on-surface text-xs font-label-micro px-1.5 py-0.5 border border-outline-variant rounded"
+                className="font-label-micro !min-h-[26px]"
               >
                 ESC
-              </button>
+              </Button>
             </div>
-            <div className="max-h-80 overflow-y-auto custom-scrollbar divide-y divide-outline-variant/40">
-              {searching && results.length === 0 ? (
-                <div className="p-4 text-center font-label-micro text-on-surface-variant">
-                  QUERYING CLICKHOUSE SYMBOL MASTER...
-                </div>
-              ) : results.length === 0 ? (
-                <div className="p-4 text-center font-label-micro text-on-surface-variant">
-                  NO MATCHING EQUITIES FOUND
-                </div>
-              ) : (
-                results.map((item) => (
-                  <button
+          </div>
+        }
+        className="border border-outline-variant"
+      >
+        <div className="max-h-80 overflow-y-auto custom-scrollbar -m-4">
+          {searching && results.length === 0 ? (
+            <div className="p-6 flex items-center justify-center gap-2 font-label-micro text-on-surface-variant">
+              <ActivityIndicator size="sm" label="Querying ClickHouse symbol master" />
+              <span>QUERYING CLICKHOUSE SYMBOL MASTER...</span>
+            </div>
+          ) : results.length === 0 ? (
+            <EmptyState
+              compact
+              title="No matching equities"
+              description="Try an NSE ticker or company name such as RELIANCE, TCS, or HDFCBANK."
+            />
+          ) : (
+            <TableView variant="plain">
+              <TableSection header={`CLICKHOUSE SYMBOL MASTER (${results.length})`}>
+                {results.map((item) => (
+                  <TableCell
                     key={item.symbol}
-                    type="button"
-                    onClick={() => {
+                    title={<span className="font-label-ticker font-bold">{item.symbol}</span>}
+                    subtitle={
+                      <span className="font-body-sm">
+                        {item.company_name ?? "NSE Equity"}
+                        {item.sector ? ` // ${item.sector}` : ""}
+                      </span>
+                    }
+                    detail={
+                      <span className="font-label-numeric-sm text-primary">
+                        {item.latest_close !== null ? `₹${item.latest_close.toFixed(2)}` : "VIEW"}
+                      </span>
+                    }
+                    accessory="disclosure"
+                    onPress={() => {
                       setSearchOpen(false);
                       router.push(`/security/${encodeURIComponent(item.symbol)}`);
                     }}
-                    className="w-full px-3 py-2.5 flex items-center justify-between hover:bg-surface-container transition-colors text-left"
-                  >
-                    <div>
-                      <div className="font-label-ticker text-on-surface font-bold">
-                        {item.symbol}
-                      </div>
-                      <div className="font-body-sm text-on-surface-variant">
-                        {item.company_name ?? "NSE Equity"}{" "}
-                        {item.sector ? `// ${item.sector}` : ""}
-                      </div>
-                    </div>
-                    <div className="text-right font-label-numeric-sm text-primary">
-                      {item.latest_close !== null ? `₹${item.latest_close.toFixed(2)}` : "VIEW →"}
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
+                  />
+                ))}
+              </TableSection>
+            </TableView>
+          )}
         </div>
-      )}
-    </>
+      </ModalSheet>
+    </ThemeProvider>
   );
 }

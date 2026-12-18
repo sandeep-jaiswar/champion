@@ -2,6 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import {
+  ActivityIndicator,
+  Badge,
+  EmptyState,
+  ProgressView,
+  SearchBar,
+  SegmentedControl,
+} from "@sandeep-jaiswar/ui";
 import { formatINR, formatNumber, formatVolume } from "@/lib/format";
 
 interface ActivityResponse {
@@ -89,22 +97,25 @@ export default function ActivityBlotterPage() {
             <h1 className="font-headline-md text-headline-md text-on-surface font-semibold">
               Deals, Corporate Actions &amp; Surveillance
             </h1>
-            <span className="px-spacing-xs py-0.5 bg-surface-container-high text-primary border border-primary/30 rounded font-label-micro text-label-micro">
+            <Badge tone="tint" variant="outline" size="sm" className="font-label-micro">
               NSE / BSE DISCLOSURES
-            </span>
+            </Badge>
           </div>
           <p className="font-body-sm text-body-sm text-on-surface-variant mt-spacing-2xs">
             Institutional Bulk/Block Tape, Splits/Dividends/Bonus Events &amp; Exchange Surveillance Flags
           </p>
         </div>
 
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search symbol or client..."
-          className="bg-surface-container-lowest border border-outline-variant focus:border-primary px-3 py-1.5 rounded font-label-ticker text-xs text-on-surface outline-none w-full sm:w-64"
-        />
+        <div className="w-full sm:w-64">
+          <SearchBar
+            value={search}
+            onValueChange={setSearch}
+            cancelable={false}
+            placeholder="Search symbol or client..."
+            aria-label="Filter deals, corporate actions, and surveillance"
+            className="!bg-transparent !border-0 !p-0"
+          />
+        </div>
       </div>
 
       {/* Quick Stats Bento Row */}
@@ -180,66 +191,40 @@ export default function ActivityBlotterPage() {
 
       {/* Filter Segmented Bar */}
       <div className="flex flex-wrap items-center justify-between gap-spacing-sm">
-        <div className="flex items-center bg-surface-container-low border border-outline-variant/60 p-spacing-2xs rounded">
-          <button
-            type="button"
-            onClick={() => setActiveView("DEALS")}
-            className={`px-spacing-md py-spacing-xs font-label-ticker text-label-ticker rounded transition-all ${
-              activeView === "DEALS"
-                ? "bg-surface-container-high text-primary font-bold"
-                : "text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            Bulk &amp; Block Deals ({data?.deals?.length ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("CA")}
-            className={`px-spacing-md py-spacing-xs font-label-ticker text-label-ticker rounded transition-all ${
-              activeView === "CA"
-                ? "bg-surface-container-high text-primary font-bold"
-                : "text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            Corporate Actions ({data?.corporateActions?.length ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView("SURV")}
-            className={`px-spacing-md py-spacing-xs font-label-ticker text-label-ticker rounded transition-all ${
-              activeView === "SURV"
-                ? "bg-surface-container-high text-error font-bold"
-                : "text-on-surface-variant hover:text-on-surface"
-            }`}
-          >
-            Surveillance Flags ({data?.surveillance?.length ?? 0})
-          </button>
+        <div className="w-full md:w-auto md:min-w-[540px]">
+          <SegmentedControl
+            aria-label="Activity Blotter Section"
+            value={activeView}
+            onValueChange={(val) => setActiveView(val as "DEALS" | "CA" | "SURV")}
+            options={[
+              { value: "DEALS", label: `Bulk & Block Deals (${data?.deals?.length ?? 0})` },
+              { value: "CA", label: `Corporate Actions (${data?.corporateActions?.length ?? 0})` },
+              { value: "SURV", label: `Surveillance Flags (${data?.surveillance?.length ?? 0})` },
+            ]}
+          />
         </div>
 
         {activeView === "DEALS" && (
-          <div className="flex items-center gap-1">
-            {["ALL", "BULK", "BLOCK"].map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setDealType(t)}
-                className={`px-2.5 py-1 rounded font-label-micro text-label-micro border ${
-                  dealType === t
-                    ? "bg-primary text-on-primary border-primary font-bold"
-                    : "bg-surface-container border-outline-variant text-on-surface-variant"
-                }`}
-              >
-                {t}
-              </button>
-            ))}
+          <div className="w-52">
+            <SegmentedControl
+              aria-label="Deal Type Filter"
+              value={dealType}
+              onValueChange={setDealType}
+              options={[
+                { value: "ALL", label: "ALL" },
+                { value: "BULK", label: "BULK" },
+                { value: "BLOCK", label: "BLOCK" },
+              ]}
+            />
           </div>
         )}
       </div>
 
       {/* Content Queue */}
       {loading && !data ? (
-        <div className="p-8 text-center font-label-micro text-on-surface-variant bg-surface-container-low border border-outline-variant rounded">
-          QUERYING CLICKHOUSE DISCLOSURES...
+        <div className="p-8 flex items-center justify-center gap-2 font-label-micro text-on-surface-variant bg-surface-container-low border border-outline-variant rounded">
+          <ActivityIndicator size="sm" label="Querying ClickHouse disclosures" />
+          <span>QUERYING CLICKHOUSE DISCLOSURES...</span>
         </div>
       ) : activeView === "DEALS" ? (
         <section className="space-y-spacing-sm">
@@ -259,18 +244,17 @@ export default function ActivityBlotterPage() {
                     >
                       {deal.symbol}
                     </Link>
-                    <span
-                      className={`px-spacing-xs py-0.5 rounded font-label-ticker text-label-ticker border ${
-                        isBuy
-                          ? "bg-tertiary-container/20 text-tertiary border-tertiary/40"
-                          : "bg-error-container/30 text-error border-error/40"
-                      }`}
+                    <Badge
+                      tone={isBuy ? "success" : "destructive"}
+                      variant="subtle"
+                      size="sm"
+                      className="font-label-ticker"
                     >
                       {deal.transaction_type ?? "TRADE"}
-                    </span>
-                    <span className="px-spacing-xs py-0.5 rounded font-label-micro bg-surface-container-high text-secondary border border-secondary/30">
+                    </Badge>
+                    <Badge tone="tint" variant="outline" size="sm" className="font-label-micro">
                       {deal.deal_type}
-                    </span>
+                    </Badge>
                     <span className="font-label-micro text-on-surface-variant">
                       {deal.exchange ?? "NSE"} · {deal.deal_date}
                     </span>
@@ -290,15 +274,31 @@ export default function ActivityBlotterPage() {
                   </span>
                 </div>
 
-                <div className="w-full h-1.5 bg-surface-container-highest rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${isBuy ? "bg-tertiary" : "bg-error"}`}
-                    style={{ width: `${fillPct}%` }}
+                <div
+                  className="pt-1"
+                  style={
+                    {
+                      "--ios-color-tint": isBuy
+                        ? "rgb(var(--color-tertiary))"
+                        : "rgb(var(--color-error))",
+                    } as React.CSSProperties
+                  }
+                >
+                  <ProgressView
+                    value={Math.min(1, fillPct / 100)}
+                    aria-label={`${deal.symbol} deal notional scale`}
                   />
                 </div>
               </article>
             );
           })}
+          {(data?.deals ?? []).length === 0 && (
+            <EmptyState
+              compact
+              title="No matching deals"
+              description="Try clearing the search query or switching deal type."
+            />
+          )}
         </section>
       ) : activeView === "CA" ? (
         <section className="space-y-spacing-sm">
@@ -315,12 +315,14 @@ export default function ActivityBlotterPage() {
                   >
                     {ca.symbol}
                   </Link>
-                  <span className="px-1.5 py-0.5 rounded font-label-micro bg-primary/15 text-primary border border-primary/30 font-bold">
+                  <Badge tone="tint" variant="subtle" size="sm" className="font-label-micro">
                     {ca.action_type ?? "CORPORATE ACTION"}
-                  </span>
+                  </Badge>
                   <span className="font-label-micro text-secondary">EX-DATE: {ca.ex_date}</span>
                   {ca.status && (
-                    <span className="font-label-micro text-tertiary">{ca.status}</span>
+                    <Badge tone="success" variant="outline" size="sm" className="font-label-micro">
+                      {ca.status}
+                    </Badge>
                   )}
                 </div>
                 <div className="font-body-sm text-on-surface-variant mt-1">
@@ -339,6 +341,13 @@ export default function ActivityBlotterPage() {
               </div>
             </article>
           ))}
+          {(data?.corporateActions ?? []).length === 0 && (
+            <EmptyState
+              compact
+              title="No matching corporate actions"
+              description="Try another search query."
+            />
+          )}
         </section>
       ) : (
         <section className="bg-surface-container-low border border-outline-variant rounded overflow-hidden">
@@ -357,7 +366,7 @@ export default function ActivityBlotterPage() {
               </thead>
               <tbody className="divide-y divide-outline-variant/40 font-label-numeric-sm">
                 {(data?.surveillance ?? []).map((sv) => (
-                  <tr key={sv.symbol} className="hover:bg-surface-container">
+                  <tr key={`${sv.symbol}-${sv.series}`} className="hover:bg-surface-container">
                     <td className="p-3 font-label-ticker font-bold">
                       <Link
                         href={`/security/${encodeURIComponent(sv.symbol)}`}
@@ -369,22 +378,62 @@ export default function ActivityBlotterPage() {
                     <td className="p-3 text-on-surface-variant">
                       {sv.series} · {sv.status}
                     </td>
-                    <td className="p-3 text-center text-error font-bold">
-                      {sv.gsm_stage ?? "—"}
+                    <td className="p-3 text-center">
+                      {sv.gsm_stage ? (
+                        <Badge tone="destructive" variant="subtle" size="sm">
+                          STG {sv.gsm_stage}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
                     </td>
-                    <td className="p-3 text-center text-primary">
-                      {sv.asm_long_stage ?? "—"} / {sv.asm_short_stage ?? "—"}
+                    <td className="p-3 text-center">
+                      {sv.asm_long_stage || sv.asm_short_stage ? (
+                        <Badge tone="warning" variant="subtle" size="sm">
+                          {sv.asm_long_stage ?? "—"} / {sv.asm_short_stage ?? "—"}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
                     </td>
-                    <td className="p-3 text-center text-secondary">
-                      {sv.esm_stage ?? "—"}
+                    <td className="p-3 text-center">
+                      {sv.esm_stage ? (
+                        <Badge tone="tint" variant="subtle" size="sm">
+                          STG {sv.esm_stage}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
                     </td>
-                    <td className="p-3 text-center text-error">
-                      {sv.pledge_flag ? "PLEDGE " : ""}
-                      {sv.irp_flag ? "IRP" : !sv.pledge_flag ? "—" : ""}
+                    <td className="p-3 text-center">
+                      <div className="inline-flex gap-1 justify-center">
+                        {sv.pledge_flag ? (
+                          <Badge tone="destructive" variant="outline" size="sm">
+                            PLEDGE
+                          </Badge>
+                        ) : null}
+                        {sv.irp_flag ? (
+                          <Badge tone="destructive" variant="solid" size="sm">
+                            IRP
+                          </Badge>
+                        ) : null}
+                        {!sv.pledge_flag && !sv.irp_flag ? "—" : null}
+                      </div>
                     </td>
                     <td className="p-3 text-right text-outline">{sv.as_of}</td>
                   </tr>
                 ))}
+                {(data?.surveillance ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-4">
+                      <EmptyState
+                        compact
+                        title="No surveillance flags"
+                        description="No exchange surveillance restrictions matched your query."
+                      />
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

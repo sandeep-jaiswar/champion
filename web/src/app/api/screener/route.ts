@@ -111,7 +111,11 @@ export async function GET(req: NextRequest) {
             FROM factor_snapshot FINAL
             WHERE in_universe = 1 AND statement_basis = {basis:String}
           ) AS fs
-          LEFT JOIN nse_security_profile AS nsp ON fs.symbol = nsp.symbol
+          LEFT JOIN (
+            SELECT symbol, argMax(sector, ingest_time) AS sector
+            FROM nse_security_profile
+            GROUP BY symbol
+          ) AS nsp ON fs.symbol = nsp.symbol
           WHERE nsp.sector IS NOT NULL AND nsp.sector != ''
           GROUP BY sector
           ORDER BY stock_count DESC
@@ -195,12 +199,27 @@ export async function GET(req: NextRequest) {
             FROM factor_snapshot FINAL
             WHERE in_universe = 1 AND statement_basis = {basis:String}
           ) AS fs
-          LEFT JOIN instrument_profile AS ip ON fs.symbol = ip.symbol
-          LEFT JOIN nse_security_profile AS nsp ON fs.symbol = nsp.symbol
           LEFT JOIN (
-            SELECT symbol, gsm_stage, asm_long_stage, asm_short_stage, esm_stage, irp_flag
+            SELECT symbol, argMax(company_name, ingest_time) AS company_name
+            FROM instrument_profile
+            GROUP BY symbol
+          ) AS ip ON fs.symbol = ip.symbol
+          LEFT JOIN (
+            SELECT symbol, argMax(sector, ingest_time) AS sector
+            FROM nse_security_profile
+            GROUP BY symbol
+          ) AS nsp ON fs.symbol = nsp.symbol
+          LEFT JOIN (
+            SELECT
+              symbol,
+              argMax(gsm_stage, ingest_time) AS gsm_stage,
+              argMax(asm_long_stage, ingest_time) AS asm_long_stage,
+              argMax(asm_short_stage, ingest_time) AS asm_short_stage,
+              argMax(esm_stage, ingest_time) AS esm_stage,
+              argMax(irp_flag, ingest_time) AS irp_flag
             FROM surveillance_daily
             WHERE as_of = (SELECT max(as_of) FROM surveillance_daily)
+            GROUP BY symbol
           ) AS sv ON fs.symbol = sv.symbol
           WHERE ${whereClause}
           ORDER BY fs.${orderCol} DESC NULLS LAST

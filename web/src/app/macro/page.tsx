@@ -1,6 +1,15 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Badge,
+  Button,
+  EmptyState,
+  TableCell,
+  TableSection,
+  TableView,
+} from "@sandeep-jaiswar/ui";
 import { Sparkline } from "@/components/Sparkline";
 import { formatCompactINR, formatNumber, formatPct } from "@/lib/format";
 
@@ -80,18 +89,15 @@ export default function MacroWirePage() {
       {/* Category Filter Rail */}
       <div className="flex items-center gap-1.5 px-spacing-md py-1.5 overflow-x-auto no-scrollbar border-b border-outline-variant/40 bg-surface-container-low/60">
         {CATEGORIES.map((cat) => (
-          <button
+          <Button
             key={cat}
-            type="button"
+            variant={category === cat ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setCategory(cat)}
-            className={`px-2.5 py-1 rounded font-label-ticker text-label-ticker tracking-wider whitespace-nowrap transition-all ${
-              category === cat
-                ? "bg-primary text-on-primary font-bold"
-                : "bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface border border-outline-variant"
-            }`}
+            className="font-label-ticker whitespace-nowrap !min-h-[26px]"
           >
             {cat.replace("_", " ")}
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -105,9 +111,9 @@ export default function MacroWirePage() {
               <span className="font-headline-sm text-headline-sm font-semibold tracking-wide">
                 INDIA MACROECONOMIC SERIES
               </span>
-              <span className="bg-surface-container px-1.5 py-0.5 rounded font-label-micro text-label-micro text-primary border border-outline-variant">
+              <Badge tone="tint" variant="outline" size="sm" className="font-label-micro">
                 {filteredIndicators.length} SERIES
-              </span>
+              </Badge>
             </div>
             <span className="font-label-micro text-label-micro text-on-surface-variant">
               CLICKHOUSE // MACRO_INDICATORS
@@ -115,9 +121,16 @@ export default function MacroWirePage() {
           </div>
 
           {loading && !data ? (
-            <div className="p-6 text-center font-label-micro text-on-surface-variant bg-surface-container-low border border-outline-variant rounded">
-              LOADING MACRO TIME SERIES...
+            <div className="p-6 flex items-center justify-center gap-2 font-label-micro text-on-surface-variant bg-surface-container-low border border-outline-variant rounded">
+              <ActivityIndicator size="sm" label="Loading macro time series" />
+              <span>LOADING MACRO TIME SERIES...</span>
             </div>
+          ) : filteredIndicators.length === 0 ? (
+            <EmptyState
+              compact
+              title="No indicators in category"
+              description="Try selecting ALL or another macro category filter."
+            />
           ) : (
             <div className="space-y-2">
               {filteredIndicators.map((ind) => {
@@ -141,12 +154,12 @@ export default function MacroWirePage() {
                         <span className="font-label-numeric-sm text-primary font-bold">
                           {ind.latest_date}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high font-label-micro text-on-surface border border-outline-variant/60">
+                        <Badge tone="neutral" variant="outline" size="sm" className="font-label-micro">
                           {ind.indicator_category}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-surface-container text-secondary font-label-micro">
+                        </Badge>
+                        <Badge tone="tint" variant="subtle" size="sm" className="font-label-micro">
                           {ind.frequency ?? "SERIES"} · {ind.obs_count} OBS
-                        </span>
+                        </Badge>
                       </div>
                       <span className="font-label-micro text-outline">{ind.unit ?? ""}</span>
                     </div>
@@ -174,16 +187,17 @@ export default function MacroWirePage() {
                             {formatMacroValue(ind.latest_value, ind.unit)}
                           </div>
                           {delta !== null && (
-                            <div
-                              className={`font-label-micro ${
-                                isUp ? "text-tertiary" : "text-error"
-                              }`}
+                            <Badge
+                              tone={isUp ? "success" : "destructive"}
+                              variant="subtle"
+                              size="sm"
+                              className="font-label-micro mt-0.5"
                             >
                               PREV Δ {delta >= 0 ? "+" : ""}
                               {Math.abs(delta) >= 1e6
                                 ? formatMacroValue(delta, ind.unit)
                                 : delta.toFixed(2)}
-                            </div>
+                            </Badge>
                           )}
                         </div>
                       </div>
@@ -250,35 +264,40 @@ export default function MacroWirePage() {
           </div>
 
           {/* FII / DII Flows */}
-          <div className="bg-surface-container-low border border-outline-variant rounded p-3 space-y-2">
-            <div className="flex items-center justify-between border-b border-outline-variant/40 pb-1.5">
+          <div className="bg-surface-container-low border border-outline-variant rounded overflow-hidden">
+            <div className="p-3 border-b border-outline-variant bg-surface-container flex items-center justify-between">
               <span className="font-label-ticker text-primary">FII / DII CASH FLOWS</span>
-              <span className="font-label-micro text-on-surface-variant">₹ CRORE</span>
+              <Badge tone="neutral" variant="outline" size="sm" className="font-label-micro">
+                ₹ CRORE
+              </Badge>
             </div>
-            {(data?.fiiDii ?? []).map((row, idx) => (
-              <div
-                key={`${row.flow_date}-${row.category}-${idx}`}
-                className="bg-surface-container border border-outline-variant/50 p-2 rounded flex justify-between items-center font-label-numeric-sm"
-              >
-                <div>
-                  <div className="text-on-surface font-bold">{row.category}</div>
-                  <div className="font-label-micro text-outline">{row.flow_date}</div>
-                </div>
-                <div className="text-right">
-                  <div
-                    className={`font-bold ${
-                      (row.net_value ?? 0) >= 0 ? "text-tertiary" : "text-error"
-                    }`}
-                  >
-                    {(row.net_value ?? 0) >= 0 ? "+" : ""}
-                    ₹{formatNumber(row.net_value)} Cr
-                  </div>
-                  <div className="font-label-micro text-on-surface-variant">
-                    BUY {formatNumber(row.buy_value, 0)} / SELL {formatNumber(row.sell_value, 0)}
-                  </div>
-                </div>
-              </div>
-            ))}
+            <div className="ios-table-compact">
+              <TableView variant="plain">
+                <TableSection>
+                  {(data?.fiiDii ?? []).map((row, idx) => (
+                    <TableCell
+                      key={`${row.flow_date}-${row.category}-${idx}`}
+                      title={<span className="font-bold font-label-ticker">{row.category}</span>}
+                      subtitle={
+                        <span className="font-label-micro">
+                          {row.flow_date} · BUY {formatNumber(row.buy_value, 0)} / SELL{" "}
+                          {formatNumber(row.sell_value, 0)}
+                        </span>
+                      }
+                      detail={
+                        <span
+                          className={`font-label-numeric-sm font-bold ${
+                            (row.net_value ?? 0) >= 0 ? "text-tertiary" : "text-error"
+                          }`}
+                        >
+                          {(row.net_value ?? 0) >= 0 ? "+" : ""}₹{formatNumber(row.net_value)} Cr
+                        </span>
+                      }
+                    />
+                  ))}
+                </TableSection>
+              </TableView>
+            </div>
           </div>
 
           {/* NSE 2026 Holiday Calendar */}
@@ -292,22 +311,26 @@ export default function MacroWirePage() {
                   NSE CALENDAR (2026)
                 </h3>
               </div>
-              <span className="font-label-micro text-secondary">
+              <Badge tone="tint" variant="subtle" size="sm" className="font-label-micro">
                 {data?.holidays?.length ?? 0} HOLIDAYS
-              </span>
+              </Badge>
             </div>
-            <div className="max-h-64 overflow-y-auto custom-scrollbar divide-y divide-outline-variant/40">
-              {(data?.holidays ?? []).map((h) => (
-                <div
-                  key={h.trade_date}
-                  className="px-3 py-1.5 flex justify-between items-center font-label-numeric-sm"
-                >
-                  <span className="text-primary font-semibold">{h.trade_date}</span>
-                  <span className="text-on-surface-variant text-xs truncate max-w-[200px]">
-                    {h.holiday_name ?? h.day_type}
-                  </span>
-                </div>
-              ))}
+            <div className="max-h-64 overflow-y-auto custom-scrollbar ios-table-compact">
+              <TableView variant="plain">
+                <TableSection>
+                  {(data?.holidays ?? []).map((h) => (
+                    <TableCell
+                      key={h.trade_date}
+                      title={<span className="text-primary font-semibold font-label-numeric-sm">{h.trade_date}</span>}
+                      detail={
+                        <span className="text-on-surface-variant text-xs truncate max-w-[180px] inline-block">
+                          {h.holiday_name ?? h.day_type}
+                        </span>
+                      }
+                    />
+                  ))}
+                </TableSection>
+              </TableView>
             </div>
           </div>
         </aside>

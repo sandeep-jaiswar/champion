@@ -2,6 +2,15 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import {
+  ActivityIndicator,
+  Badge,
+  Button,
+  DownChevron,
+  NotificationBanner,
+  Popover,
+  SearchBar,
+} from "@sandeep-jaiswar/ui";
 import { Sparkline } from "@/components/Sparkline";
 import { downloadCSV, formatCompactINR, formatNumber, formatPct, formatVolume } from "@/lib/format";
 
@@ -86,6 +95,7 @@ export default function MarketsPage() {
   const [data, setData] = useState<MarketsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -138,34 +148,42 @@ export default function MarketsPage() {
         r.blend_score ? r.blend_score.toFixed(1) : "",
       ])
     );
+    setExportNotice(`Exported ${filteredWatchlist.length} equities from ${scope} watchlist.`);
   };
 
   return (
     <>
       {/* Scope / Index Switcher Pills */}
-      <nav className="flex items-center space-x-1 px-spacing-md py-2 border-b border-outline-variant overflow-x-auto no-scrollbar bg-surface-container-low">
+      <nav className="flex items-center gap-1.5 px-spacing-md py-1.5 border-b border-outline-variant overflow-x-auto no-scrollbar bg-surface-container-low">
         {SCOPES.map((s) => (
-          <button
+          <Button
             key={s.id}
-            type="button"
+            variant={scope === s.id ? "filled" : "plain"}
+            size="sm"
             onClick={() => setScope(s.id)}
-            className={`px-2.5 py-1 text-xs font-label-ticker uppercase rounded whitespace-nowrap transition-colors ${
-              scope === s.id
-                ? "bg-primary-container text-on-primary font-bold shadow-sm"
-                : "text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
-            }`}
+            className="font-label-ticker uppercase whitespace-nowrap !min-h-[26px]"
           >
             {s.label}
-          </button>
+          </Button>
         ))}
       </nav>
 
       <main className="flex-1 flex flex-col space-y-3 p-spacing-sm sm:p-spacing-md max-w-7xl w-full mx-auto">
-        {error && (
-          <div className="bg-error-container/30 border border-error text-error px-3 py-2 rounded font-label-ticker text-xs">
-            CLICKHOUSE ERROR: {error}
-          </div>
-        )}
+        <NotificationBanner
+          open={Boolean(error)}
+          tone="destructive"
+          title="CLICKHOUSE QUERY ERROR"
+          message={error ?? ""}
+          onDismiss={() => setError(null)}
+        />
+        <NotificationBanner
+          open={Boolean(exportNotice)}
+          tone="success"
+          title="CSV EXPORTED"
+          message={exportNotice ?? ""}
+          duration={2600}
+          onDismiss={() => setExportNotice(null)}
+        />
 
         {/* NSE Benchmarks Bento Grid */}
         <section>
@@ -208,15 +226,14 @@ export default function MarketsPage() {
                         {card.pb ? `${card.pb.toFixed(2)}x` : "—"}
                       </span>
                     </div>
-                    <span
-                      className={`font-label-micro text-label-micro px-1 py-0.5 rounded border ${
-                        isUp
-                          ? "bg-tertiary-container/20 text-tertiary border-tertiary-container/30"
-                          : "bg-error-container/40 text-error border-error-container"
-                      }`}
+                    <Badge
+                      tone={isUp ? "success" : "destructive"}
+                      variant="subtle"
+                      size="sm"
+                      className="font-label-micro"
                     >
                       {formatPct(pct)}
-                    </span>
+                    </Badge>
                   </div>
 
                   <div className="my-2 flex items-center justify-between">
@@ -356,7 +373,7 @@ export default function MarketsPage() {
         </section>
 
         {/* Core Equity Watchlist Matrix */}
-        <section className="bg-surface-container-low border border-outline-variant rounded overflow-hidden flex-1">
+        <section className="bg-surface-container-low border border-outline-variant rounded flex-1">
           <div className="flex flex-wrap items-center justify-between gap-2 px-spacing-md py-2 bg-surface-container border-b border-outline-variant">
             <div className="flex items-center space-x-2">
               <span className="material-symbols-outlined text-primary text-sm">
@@ -365,40 +382,56 @@ export default function MarketsPage() {
               <h3 className="font-label-ticker text-label-ticker text-on-surface uppercase font-bold">
                 NSE Equity Matrix
               </h3>
-              <span className="font-label-micro text-label-micro px-1.5 py-0.5 bg-surface-container-highest text-secondary rounded">
+              <Badge tone="neutral" variant="subtle" size="sm" className="font-label-micro">
                 {filteredWatchlist.length} SYMBOLS
-              </span>
+              </Badge>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-                placeholder="Filter symbol / sector..."
-                className="bg-surface-container-lowest border border-outline-variant focus:border-primary px-2 py-1 rounded font-label-micro text-xs text-on-surface outline-none w-44"
-              />
-              <select
-                value={sortBy}
-                onChange={(e) =>
-                  setSortBy(
-                    e.target.value as "turnover_cr" | "change_pct" | "deliv_pct" | "blend_score"
-                  )
+              <div className="w-48">
+                <SearchBar
+                  value={filterText}
+                  onValueChange={setFilterText}
+                  cancelable={false}
+                  placeholder="Filter symbol / sector..."
+                  aria-label="Filter NSE Equity Matrix"
+                  className="!bg-transparent !border-0 !p-0"
+                />
+              </div>
+              <Popover
+                placement="bottom-end"
+                trigger={
+                  <Button
+                    variant="bordered"
+                    size="sm"
+                    trailingIcon={<DownChevron />}
+                    className="font-label-micro !min-h-[28px]"
+                  >
+                    SORT:{" "}
+                    {sortBy === "turnover_cr"
+                      ? "TURNOVER"
+                      : sortBy === "change_pct"
+                        ? "1D CHANGE %"
+                        : sortBy === "deliv_pct"
+                          ? "DELIVERY %"
+                          : "BLEND SCORE"}
+                  </Button>
                 }
-                className="bg-surface-container-lowest border border-outline-variant px-2 py-1 rounded font-label-micro text-xs text-on-surface outline-none"
-              >
-                <option value="turnover_cr">SORT: TURNOVER</option>
-                <option value="change_pct">SORT: 1D CHANGE %</option>
-                <option value="deliv_pct">SORT: DELIVERY %</option>
-                <option value="blend_score">SORT: BLEND SCORE</option>
-              </select>
-              <button
-                type="button"
+                items={[
+                  { label: "Turnover", onSelect: () => setSortBy("turnover_cr") },
+                  { label: "1D Change %", onSelect: () => setSortBy("change_pct") },
+                  { label: "Delivery %", onSelect: () => setSortBy("deliv_pct") },
+                  { label: "Blend Score", onSelect: () => setSortBy("blend_score") },
+                ]}
+              />
+              <Button
+                variant="bordered"
+                size="sm"
                 onClick={handleExportCSV}
-                className="font-label-micro text-label-micro text-on-surface-variant hover:text-primary transition-colors flex items-center gap-0.5 border border-outline-variant px-2 py-1 rounded bg-surface-container-lowest"
+                className="font-label-micro !min-h-[28px]"
               >
-                <span className="material-symbols-outlined text-xs">download</span> CSV
-              </button>
+                CSV
+              </Button>
             </div>
           </div>
 
@@ -418,7 +451,10 @@ export default function MarketsPage() {
                 {loading && !data ? (
                   <tr>
                     <td colSpan={6} className="p-6 text-center text-on-surface-variant font-label-micro">
-                      QUERYING CLICKHOUSE NSE OHLC &amp; DELIVERY...
+                      <div className="inline-flex items-center gap-2">
+                        <ActivityIndicator size="sm" label="Querying ClickHouse NSE OHLC and delivery" />
+                        <span>QUERYING CLICKHOUSE NSE OHLC &amp; DELIVERY...</span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -462,25 +498,31 @@ export default function MarketsPage() {
                           </span>
                         </td>
                         <td className="py-2 px-2 text-center">
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded font-bold text-xs border ${
-                              isUp
-                                ? "bg-tertiary-container/20 text-tertiary border-tertiary-container/30"
-                                : "bg-error-container/40 text-error border-error-container"
-                            }`}
+                          <Badge
+                            tone={isUp ? "success" : "destructive"}
+                            variant="subtle"
+                            size="sm"
+                            className="font-bold font-label-numeric-sm"
                           >
                             {isUp ? "▲" : "▼"} {formatPct(row.change_pct)}
-                          </span>
+                          </Badge>
                         </td>
                         <td className="py-2 px-2 text-right tabular-nums">
-                          <span className="text-on-surface font-semibold">
+                          <span className="text-on-surface font-semibold block">
                             {row.deliv_pct !== null ? `${row.deliv_pct.toFixed(1)}%` : "—"}
                           </span>
-                          <span className="block font-label-micro text-label-micro text-secondary">
+                          <Badge
+                            tone={
+                              row.deliv_pct !== null && row.deliv_pct >= 60 ? "success" : "neutral"
+                            }
+                            variant="outline"
+                            size="sm"
+                            className="mt-0.5 font-label-micro"
+                          >
                             {row.deliv_pct !== null && row.deliv_pct >= 60
                               ? "HIGH DELIV"
                               : "CASH EQ"}
-                          </span>
+                          </Badge>
                         </td>
                         <td className="py-2 px-2 text-right tabular-nums">
                           <span className="text-on-surface">

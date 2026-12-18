@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { Button, SegmentedControl } from "@sandeep-jaiswar/ui";
 import { formatINR, formatNumber, formatVolume } from "@/lib/format";
 
 export interface OhlcPoint {
@@ -171,106 +172,79 @@ export function CandlestickChart({
     <div className="bg-surface-container-low border border-outline-variant flex flex-col">
       {/* Range & Overlay Toolbar */}
       <div className="border-b border-outline-variant p-spacing-xs flex flex-wrap items-center justify-between gap-spacing-xs bg-surface-container">
-        <div className="flex items-center space-x-spacing-2xs overflow-x-auto">
-          {RANGES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => onRangeChange(r)}
-              className={`px-spacing-sm py-spacing-2xs font-label-ticker text-label-ticker rounded transition-colors ${
-                range === r
-                  ? "bg-primary text-on-primary font-bold"
-                  : "text-on-surface-variant hover:text-primary hover:bg-surface-container-high"
-              }`}
-            >
-              {r}
-            </button>
-          ))}
+        <div className="w-full sm:w-72">
+          <SegmentedControl
+            aria-label="Chart Timeframe Range"
+            value={range}
+            onValueChange={onRangeChange}
+            options={RANGES.map((r) => ({ value: r, label: r }))}
+          />
         </div>
 
         <div className="flex items-center space-x-spacing-xs flex-wrap gap-y-1">
-          <div className="flex items-center bg-surface-container-lowest border border-outline-variant rounded p-0.5">
-            <button
-              type="button"
+          <div className="flex items-center bg-surface-container-lowest border border-outline-variant rounded p-0.5 gap-0.5">
+            <Button
+              variant={chartMode === "candle" ? "filled" : "plain"}
+              size="sm"
               onClick={() => setChartMode("candle")}
-              className={`p-1 rounded ${
-                chartMode === "candle"
-                  ? "bg-surface-container-high text-primary"
-                  : "text-on-surface-variant hover:text-primary"
-              }`}
               title="Candlestick View"
+              aria-label="Candlestick View"
+              className="!min-h-[24px] !px-1.5"
             >
               <span className="material-symbols-outlined text-sm">candlestick_chart</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant={chartMode === "line" ? "filled" : "plain"}
+              size="sm"
               onClick={() => setChartMode("line")}
-              className={`p-1 rounded ${
-                chartMode === "line"
-                  ? "bg-surface-container-high text-primary"
-                  : "text-on-surface-variant hover:text-primary"
-              }`}
               title="Line View"
+              aria-label="Line View"
+              className="!min-h-[24px] !px-1.5"
             >
               <span className="material-symbols-outlined text-sm">show_chart</span>
-            </button>
+            </Button>
           </div>
           <div className="h-4 w-px bg-outline-variant" />
-          <button
-            type="button"
+          <Button
+            variant={showSma ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setShowSma((v) => !v)}
-            className={`px-1.5 py-0.5 border font-label-micro text-label-micro rounded ${
-              showSma
-                ? "border-primary bg-primary/10 text-primary font-bold"
-                : "border-outline-variant text-on-surface-variant hover:text-primary"
-            }`}
+            className="font-label-micro !min-h-[24px] !px-2"
           >
             SMA(20,50)
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={showSma200 ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setShowSma200((v) => !v)}
-            className={`px-1.5 py-0.5 border font-label-micro text-label-micro rounded ${
-              showSma200
-                ? "border-tertiary bg-tertiary/10 text-tertiary font-bold"
-                : "border-outline-variant text-on-surface-variant hover:text-primary"
-            }`}
+            className="font-label-micro !min-h-[24px] !px-2"
           >
             SMA(200)
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={showEma ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setShowEma((v) => !v)}
-            className={`px-1.5 py-0.5 border font-label-micro text-label-micro rounded ${
-              showEma
-                ? "border-outline bg-surface-container-high text-on-surface font-bold"
-                : "border-outline-variant text-on-surface-variant hover:text-primary"
-            }`}
+            className="font-label-micro !min-h-[24px] !px-2"
           >
             EMA(12,26)
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={showRsi ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setShowRsi((v) => !v)}
-            className={`px-1.5 py-0.5 border font-label-micro text-label-micro rounded ${
-              showRsi
-                ? "border-secondary bg-secondary/10 text-secondary font-bold"
-                : "border-outline-variant text-on-surface-variant hover:text-primary"
-            }`}
+            className="font-label-micro !min-h-[24px] !px-2"
           >
             RSI(14)
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant={showMacd ? "filled" : "bordered"}
+            size="sm"
             onClick={() => setShowMacd((v) => !v)}
-            className={`px-1.5 py-0.5 border font-label-micro text-label-micro rounded ${
-              showMacd
-                ? "border-primary bg-primary/10 text-primary font-bold"
-                : "border-outline-variant text-on-surface-variant hover:text-primary"
-            }`}
+            className="font-label-micro !min-h-[24px] !px-2"
           >
             MACD
-          </button>
+          </Button>
         </div>
       </div>
 
