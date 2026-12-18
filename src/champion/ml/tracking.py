@@ -47,12 +47,10 @@ class MLflowTracker:
         self.experiment_name = experiment_name
 
         # Set tracking URI from parameter or environment
-        if tracking_uri:
-            mlflow.set_tracking_uri(tracking_uri)
-        else:
-            # Use environment variable or default to localhost
-            default_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-            mlflow.set_tracking_uri(default_uri)
+        target_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+        if target_uri.startswith("file:") or "://" not in target_uri:
+            os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+        mlflow.set_tracking_uri(target_uri)
 
         self._tracking_uri = mlflow.get_tracking_uri()
 

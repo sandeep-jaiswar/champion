@@ -216,7 +216,7 @@ def research_screen(
 
 @research_app.command("backtest")
 def research_backtest(
-    style: str = typer.Option("blend", help="blend | quality | value | momentum"),
+    style: str = typer.Option("blend", help="blend | quality | value | momentum | ml_alpha"),
     top_n: int = typer.Option(20, help="Number of stocks held, equal-weighted"),
     start: str = typer.Option("2017-01-01", help="First rebalance date (YYYY-MM-DD)"),
     end: str | None = typer.Option(None, help="Last date (default: latest price date)"),
@@ -338,6 +338,144 @@ def research_backtest(
             tracking_uri=tracking_uri,
         )
         typer.echo(f"MLflow run {run_id} recorded at {uri}")
+
+
+@research_app.command("train")
+def research_train(
+    start: str = typer.Option("2017-01-01", help="History start date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="Last date (default: latest price date)"),
+    train_end: str = typer.Option(
+        "2021-12-31", help="Cutoff date for strict train/test OOS split (YYYY-MM-DD)"
+    ),
+    top_n: int = typer.Option(20, help="Number of stocks held, equal-weighted"),
+    out_dir: str = typer.Option("data/models", help="Directory for trained model artifacts"),
+    tracking_uri: str | None = typer.Option(
+        None, help="MLflow URI (default: local server if up, else ./mlruns)"
+    ),
+    no_mlflow: bool = typer.Option(False, help="Do not record runs in MLflow"),
+    no_cache: bool = typer.Option(False, help="Rebuild historical factor snapshots"),
+):
+    """Train the ML cross-sectional alpha model, run strict OOS comparison, and save artifacts."""
+    from pathlib import Path
+
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+    from champion.backtest import panel
+    from champion.backtest.costs import IndiaDeliveryCosts
+    from champion.backtest.engine import StrategyConfig, run_backtest
+    from champion.backtest.ml_model import (
+        save_model_artifacts,
+        score_walk_forward,
+        train_and_evaluate_split,
+    )
+    from champion.backtest.tracking import log_backtest
+
+    s = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=s.clickhouse_host,
+        port=s.clickhouse_port,
+        username=s.clickhouse_user,
+        password=s.clickhouse_password,
+        database=s.clickhouse_database,
+        settings={"readonly": 1},
+    )
+    last_price = client.query("SELECT max(TradDt) FROM normalized_equity_ohlc").result_rows[0][0]
+    start_dt = validate_date_format(start)
+    end_dt = validate_date_format(end) if end else last_price
+    train_end_dt = validate_date_format(train_end)
+
+    typer.echo("Loading point-in-time factor history & split-adjusted prices...")
+    history, prices = panel.build_factor_history(
+        client, start_dt, end_dt, every_months=1, use_cache=not no_cache
+    )
+    costs = IndiaDeliveryCosts()
+
+    typer.echo(f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})...")
+    split_report = train_and_evaluate_split(
+        history, prices.adjusted_wide, train_end=train_end_dt, top_n=top_n
+    )
+
+    pct = lambda v: f"{v * 100:,.1f}%"  # noqa: E731
+    oos_table = Table(
+        title=(
+            f"Strict Out-of-Sample Comparison ({split_report['oos_dates'][0]} to "
+            f"{split_report['oos_dates'][1]}, top-{top_n}, net of Indian delivery costs)"
+        )
+    )
+    for col in ("Style", "CAGR", "Sharpe", "Max DD", "Excess CAGR", "Beats Random", "Turnover"):
+        oos_table.add_column(col, justify="right" if col != "Style" else "left")
+    for st_name, stats in split_report["comparison"].items():
+        oos_table.add_row(
+            st_name,
+            pct(stats["cagr"]),
+            f"{stats['sharpe']:.2f}",
+            pct(stats["max_drawdown"]),
+            pct(stats["excess_cagr"]),
+            pct(stats.get("beats_random_share", 0.0)),
+            pct(stats["avg_turnover"]),
+        )
+    Console().print(oos_table)
+    typer.echo(
+        f"OOS Rank IC: {split_report['oos_ic']['mean_rank_ic']:+.4f} | "
+        f"IC IR: {split_report['oos_ic']['ic_ir']:.2f} | "
+        f"IC > 0 months: {pct(split_report['oos_ic']['ic_hit_rate'])}"
+    )
+
+    typer.echo("Running full walk-forward ML backtest & fitting production model...")
+    history_scored, prod_model, wf_ic = score_walk_forward(history, prices.adjusted_wide)
+    wf_cfg = StrategyConfig(style="ml_alpha", top_n=top_n, start=start_dt, end=end_dt)
+    wf_result = run_backtest(history_scored, prices.adjusted_wide, wf_cfg, costs)
+
+    wf_st = wf_result.stats
+    typer.echo(
+        f"Walk-Forward ML Alpha ({wf_result.equity.index[0].date()} to "
+        f"{wf_result.equity.index[-1].date()}): CAGR {pct(wf_st['cagr'])} | "
+        f"Sharpe {wf_st['sharpe']:.2f} | Max DD {pct(wf_st['max_drawdown'])} | "
+        f"Excess {pct(wf_st['excess_cagr'])} | Beats Random {pct(wf_st['beats_random_share'])}"
+    )
+
+    artifacts = save_model_artifacts(
+        prod_model,
+        history_scored=history_scored,
+        walk_forward_result=wf_result,
+        walk_forward_ic=wf_ic,
+        split_report=split_report,
+        out_dir=Path(out_dir),
+    )
+    typer.echo(f"Saved model & reports to {out_dir}/ ({artifacts['model'].name})")
+
+    fi = prod_model.feature_importances().head(10)
+    fi_table = Table(title="Top 10 Model Features")
+    fi_table.add_column("Feature")
+    fi_table.add_column("Importance", justify="right")
+    fi_table.add_column("Ridge Coef", justify="right")
+    for _, row in fi.iterrows():
+        fi_table.add_row(row["feature"], f"{row['importance']:.3f}", f"{row['ridge_coef']:+.4f}")
+    Console().print(fi_table)
+
+    if not no_mlflow:
+        oos_run_id, uri = log_backtest(
+            split_report["ml_result"],
+            costs=costs,
+            data_through=str(prices.trade_dates[-1]),
+            code_version=panel.code_version(),
+            adjustments_applied=prices.adjustments_applied,
+            adjustments_rejected=prices.adjustments_rejected,
+            tracking_uri=tracking_uri,
+            run_name=f"ml_alpha-oos-{split_report['oos_dates'][0]}-{split_report['oos_dates'][1]}",
+        )
+        wf_run_id, _ = log_backtest(
+            wf_result,
+            costs=costs,
+            data_through=str(prices.trade_dates[-1]),
+            code_version=panel.code_version(),
+            adjustments_applied=prices.adjustments_applied,
+            adjustments_rejected=prices.adjustments_rejected,
+            tracking_uri=tracking_uri,
+            run_name=f"ml_alpha-wf-{start_dt}-{end_dt}",
+        )
+        typer.echo(f"MLflow runs recorded at {uri}: OOS={oos_run_id}, WF={wf_run_id}")
 
 
 # Rich console for better output

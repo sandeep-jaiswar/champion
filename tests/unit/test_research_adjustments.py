@@ -89,3 +89,34 @@ def test_two_events_compound_and_other_symbols_untouched() -> None:
 def test_dividends_and_unrelated_actions_never_adjust() -> None:
     events = build_events(_actions([{"action_type": "DIVIDEND", "adjustment_factor": 5}]))
     assert events.is_empty()
+
+
+def test_same_day_split_and_bonus_compound_across_action_types() -> None:
+    # 5:1 split + 1:1 bonus on 2026-01-10 -> 10x combined drop (100 -> 10)
+    closes = [100.0] * 9 + [10.0, 10.5, 11.0]
+    events = build_events(
+        _actions(
+            [
+                {"action_type": "SPLIT", "split_old_shares": 1, "split_new_shares": 5},
+                {"action_type": "BONUS", "bonus_existing": 1, "bonus_new_shares": 1},
+            ]
+        )
+    )
+    out, report = apply_adjustments(_prices("X", closes), events)
+    adj = out["adj_close"].to_list()
+    assert adj[:9] == pytest.approx([10.0] * 9)
+    assert report.applied == [("X", date(2026, 1, 10), 10.0)]
+    assert not report.rejected
+
+
+def test_duplicate_same_action_type_rows_are_not_multiplied() -> None:
+    # Two separate BONUS rows on the same date (e.g. NCRPS schemes) must not be multiplied (4*5=20)
+    events = build_events(
+        _actions(
+            [
+                {"action_type": "BONUS", "bonus_existing": 1, "bonus_new_shares": 3},
+                {"action_type": "BONUS", "bonus_existing": 1, "bonus_new_shares": 4},
+            ]
+        )
+    )
+    assert events["factors"].to_list()[0] == [4.0, 5.0]

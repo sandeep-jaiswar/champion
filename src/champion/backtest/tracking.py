@@ -78,6 +78,8 @@ def log_backtest(
 ) -> tuple[str, str]:
     """Record a backtest in MLflow. Returns (run_id, tracking_uri used)."""
     uri = resolve_tracking_uri(tracking_uri)
+    if uri.startswith("file:"):
+        os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
     mlflow.set_tracking_uri(uri)
     mlflow.set_experiment(EXPERIMENT)
     cfg = result.config

@@ -66,13 +66,25 @@ def build_events(actions: pl.DataFrame) -> pl.DataFrame:
     """One row per (symbol, ex_date) with candidate factors, SPLIT/BONUS only."""
     rows = []
     wanted = actions.filter(pl.col("action_type").is_in(["SPLIT", "BONUS"]))
-    merged: dict[tuple[str, date], set[float]] = {}
+    by_key: dict[tuple[str, date], dict[str, set[float]]] = {}
     for row in wanted.iter_rows(named=True):
         factors = candidate_factors(row)
-        if factors:
-            merged.setdefault((row["symbol"], row["ex_date"]), set()).update(factors)
-    for (symbol, ex_date), factors in merged.items():
-        rows.append({"symbol": symbol, "ex_date": ex_date, "factors": sorted(factors)})
+        if not factors:
+            continue
+        bucket = by_key.setdefault(
+            (row["symbol"], row["ex_date"]), {"SPLIT": set(), "BONUS": set()}
+        )
+        bucket[row["action_type"]].update(factors)
+    for (symbol, ex_date), bucket in by_key.items():
+        combined: set[float] = set(bucket["SPLIT"]) | set(bucket["BONUS"])
+        # When both a SPLIT and a BONUS share an ex-date, include their product
+        # (s * b) so _best_factor can match the compounded price drop.
+        for s in bucket["SPLIT"]:
+            for b in bucket["BONUS"]:
+                prod = round(s * b, 6)
+                if MIN_FACTOR <= prod <= MAX_FACTOR:
+                    combined.add(prod)
+        rows.append({"symbol": symbol, "ex_date": ex_date, "factors": sorted(combined)})
     return pl.DataFrame(
         rows,
         schema={"symbol": pl.Utf8, "ex_date": pl.Date, "factors": pl.List(pl.Float64)},

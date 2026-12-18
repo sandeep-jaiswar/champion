@@ -7,7 +7,7 @@ set -euo pipefail
 # Usage:
 #   ./start.sh          Start all services and initialize DB/user if needed
 #   ./start.sh status   Check health of all local services
-#   ./start.sh stop     Stop background Python services started by start.sh
+#   ./start.sh stop     Stop local Windows services (UI, API, MLflow, Prefect)
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -167,10 +167,14 @@ start_wsl_services() {
 
   run_wsl "
     set -e
-    service clickhouse-server start >/dev/null 2>&1 || service clickhouse-server restart
-    service redis-server start >/dev/null 2>&1 || service redis-server restart
-    service prometheus start >/dev/null 2>&1 || service prometheus restart
-    service grafana-server start >/dev/null 2>&1 || service grafana-server restart
+    for svc in clickhouse-server redis-server prometheus grafana-server; do
+      if service \"\$svc\" status >/dev/null 2>&1; then
+        echo \"  [SKIP] \$svc already running\"
+      else
+        echo \"  [START] \$svc\"
+        service \"\$svc\" start >/dev/null 2>&1 || service \"\$svc\" restart
+      fi
+    done
   "
 }
 
@@ -187,14 +191,14 @@ init_clickhouse() {
   "
   # DEMO_PASSWORD comes from your environment; if unset, init_demo_user.py
   # generates a random one and prints it once (ENV=dev).
+  # The venv uses the Windows interpreter even when this script is running
+  # inside WSL. Pass it a Windows path; otherwise Python converts /mnt/d/...
+  # into the invalid Windows path D:\mnt\d\....
   ENV=dev \
   DEMO_PASSWORD="${DEMO_PASSWORD:-}" \
   CHAMPION_CLICKHOUSE_HOST=127.0.0.1 \
   CHAMPION_CLICKHOUSE_PORT=8123 \
   CHAMPION_CLICKHOUSE_DATABASE=champion \
-  # The venv uses the Windows interpreter even when this script is running
-  # inside WSL. Pass it a Windows path; otherwise Python converts /mnt/d/... 
-  # into the invalid Windows path D:\\mnt\\d\\....
   "$PYTHON_EXE" "$ROOT_WIN/scripts/init_demo_user.py"
 }
 
@@ -214,8 +218,8 @@ start_bg_service() {
   spawn_detached "$log_win" "$ROOT_WIN" "$@" > "$pid_file"
 }
 
-# A Prefect agent has no port, so track it by PID file. Without it the cron
-# schedules registered by `champion orchestrate deploy` never execute.
+# A Prefect agent has no port, so track it by PID file and process check.
+# Without it the cron schedules registered by `champion orchestrate deploy` never execute.
 start_prefect_agent() {
   local pid_file="$PID_DIR/prefect-agent.pid"
   local log_win="$ROOT_WIN/logs/prefect-agent.log"
@@ -223,37 +227,93 @@ start_prefect_agent() {
     echo "  [SKIP] prefect-agent already running (pid $(cat "$pid_file"))"
     return 0
   fi
+  if command -v powershell.exe >/dev/null 2>&1; then
+    local existing_pid
+    existing_pid="$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command "
+      (Get-CimInstance Win32_Process | Where-Object {
+        \$_.ProcessId -ne \$PID -and \$_.Name -ne 'powershell.exe' -and \$_.CommandLine -and \$_.CommandLine -like '*prefect*agent*start*'
+      } | Select-Object -First 1 -ExpandProperty ProcessId)
+    " 2>/dev/null | tr -d '\r' || true)"
+    if [ -n "$existing_pid" ]; then
+      echo "$existing_pid" > "$pid_file"
+      echo "  [SKIP] prefect-agent already running (pid $existing_pid)"
+      return 0
+    fi
+  fi
   echo "  [START] prefect-agent -> work queue 'default' (log: logs/prefect-agent.log)"
   spawn_detached "$log_win" "$ROOT_WIN" \
     "$ROOT_WIN/.venv/Scripts/prefect.exe" agent start --work-queue default > "$pid_file"
 }
 
+start_web_ui() {
+  local web_dir="$SCRIPT_DIR/web"
+  local web_win="$ROOT_WIN/web"
+  local pid_file="$PID_DIR/ui.pid"
+  local log_win="$ROOT_WIN/logs/ui.log"
+
+  if [ ! -f "$web_dir/package.json" ]; then
+    echo "  [SKIP] web/package.json not found"
+    return 0
+  fi
+
+  if port_open "127.0.0.1" 3001; then
+    echo "  [SKIP] ui already listening on 127.0.0.1:3001"
+    return 0
+  fi
+
+  local node_bin=""
+  if command -v node.exe >/dev/null 2>&1; then
+    node_bin="$(command -v node.exe)"
+  elif command -v node >/dev/null 2>&1; then
+    node_bin="$(command -v node)"
+  fi
+
+  if [ -z "$node_bin" ]; then
+    echo "  [WARN] Node.js not found in PATH; skipping Champion UI"
+    return 0
+  fi
+
+  if [ "$IS_WSL" -eq 1 ] && command -v wslpath >/dev/null 2>&1; then
+    node_bin="$(wslpath -m "$node_bin" 2>/dev/null || printf '%s' "$node_bin")"
+  elif command -v cygpath >/dev/null 2>&1; then
+    node_bin="$(cygpath -m "$node_bin" 2>/dev/null || printf '%s' "$node_bin")"
+  fi
+
+  if [ ! -d "$web_dir/node_modules" ]; then
+    echo "  [SETUP] Installing Champion UI npm dependencies..."
+    if command -v npm.cmd >/dev/null 2>&1; then
+      (cd "$web_dir" && npm.cmd install)
+    else
+      (cd "$web_dir" && npm install)
+    fi
+  fi
+
+  echo "  [START] ui -> 127.0.0.1:3001 (log: logs/ui.log)"
+  spawn_detached "$log_win" "$web_win" \
+    "$node_bin" "$web_win/node_modules/next/dist/bin/next" dev -p 3001 > "$pid_file"
+}
+
 cmd_status() {
   echo "==> Checking Champion local services..."
+  http_ok "http://127.0.0.1:3001/"       && echo "  [UP] Champion UI    http://127.0.0.1:3001" || echo "  [DOWN] Champion UI (3001)"
   http_ok "http://127.0.0.1:8000/health" && echo "  [UP] Champion API   http://127.0.0.1:8000 (docs: /docs)" || echo "  [DOWN] Champion API (8000)"
   http_ok "http://127.0.0.1:8123/ping"   && echo "  [UP] ClickHouse     127.0.0.1:8123" || echo "  [DOWN] ClickHouse (8123)"
   port_open "127.0.0.1" 6379             && echo "  [UP] Redis          127.0.0.1:6379" || echo "  [DOWN] Redis (6379)"
   http_ok "http://127.0.0.1:5000/health" && echo "  [UP] MLflow         http://127.0.0.1:5000" || echo "  [DOWN] MLflow (5000)"
   http_ok "http://127.0.0.1:4200/api/health" && echo "  [UP] Prefect        http://127.0.0.1:4200" || echo "  [DOWN] Prefect (4200)"
-  if [ -s "$PID_DIR/prefect-agent.pid" ] && win_pid_alive "$(cat "$PID_DIR/prefect-agent.pid")"; then echo "  [UP] Prefect agent  (queue: default)"; else echo "  [DOWN] Prefect agent (schedules will not run)"; fi
+  if [ -s "$PID_DIR/prefect-agent.pid" ] && win_pid_alive "$(cat "$PID_DIR/prefect-agent.pid")"; then
+    echo "  [UP] Prefect agent  (queue: default)"
+  elif command -v powershell.exe >/dev/null 2>&1 && [ -n "$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_Process | Where-Object { \$_.ProcessId -ne \$PID -and \$_.Name -ne 'powershell.exe' -and \$_.CommandLine -and \$_.CommandLine -like '*prefect*agent*start*' } | Select-Object -First 1 -ExpandProperty ProcessId)" 2>/dev/null | tr -d '\r')" ]; then
+    echo "  [UP] Prefect agent  (queue: default)"
+  else
+    echo "  [DOWN] Prefect agent (schedules will not run)"
+  fi
   http_ok "http://127.0.0.1:9091/-/healthy"  && echo "  [UP] Prometheus     http://127.0.0.1:9091" || echo "  [DOWN] Prometheus (9091)"
   http_ok "http://127.0.0.1:3000/api/health" && echo "  [UP] Grafana        http://127.0.0.1:3000" || echo "  [DOWN] Grafana (3000)"
 }
 
 cmd_stop() {
-  echo "==> Stopping background services started by start.sh..."
-  for pid_file in "$PID_DIR"/*.pid; do
-    [ -e "$pid_file" ] || continue
-    local name
-    name="$(basename "$pid_file" .pid)"
-    local pid
-    pid="$(cat "$pid_file")"
-    if win_pid_alive "$pid"; then
-      kill_win_pid "$pid"
-      echo "  [STOPPED] $name (pid $pid)"
-    fi
-    rm -f "$pid_file"
-  done
+  exec bash "$SCRIPT_DIR/stop.sh" --keep-wsl
 }
 
 cmd_start() {
@@ -288,16 +348,19 @@ cmd_start() {
 
   wait_http "Prefect" "http://127.0.0.1:4200/api/health" 45
   start_prefect_agent
+  start_web_ui
 
   echo "==> Waiting for HTTP health checks..."
   wait_http "MLflow"       "http://127.0.0.1:5000/health" 45
   wait_http "Prefect"      "http://127.0.0.1:4200/api/health" 45
   wait_http "Champion API" "http://127.0.0.1:8000/health" 45
+  wait_http "Champion UI"  "http://127.0.0.1:3001/" 45
   wait_http "Prometheus"   "http://127.0.0.1:9091/-/healthy" 20
   wait_http "Grafana"      "http://127.0.0.1:3000/api/health" 20
 
   echo ""
   echo "All Champion services are running:"
+  echo "  - Champion UI  : http://127.0.0.1:3001"
   echo "  - Champion API : http://127.0.0.1:8000  (Swagger: http://127.0.0.1:8000/docs)"
   echo "  - MLflow UI    : http://127.0.0.1:5000"
   echo "  - Prefect UI   : http://127.0.0.1:4200"

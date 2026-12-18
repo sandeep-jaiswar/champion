@@ -31,6 +31,7 @@ STYLES = {
     "quality": "quality_score",
     "value": "value_score",
     "momentum": "momentum_score",
+    "ml_alpha": "ml_alpha_score",
 }
 TRADING_DAYS = 252
 
@@ -292,6 +293,10 @@ def run_backtest(
     history = history.filter((pl.col("as_of") >= config.start) & (pl.col("as_of") <= config.end))
     if history.is_empty():
         raise ValueError("no factor history inside the requested window")
+    if config.style == "ml_alpha" and "ml_alpha_score" not in history.columns:
+        from champion.backtest.ml_model import score_walk_forward
+
+        history, _, _ = score_walk_forward(history, adjusted_prices)
     picks = select_picks(history, config)
     if picks.is_empty():
         raise ValueError("no eligible stocks on any rebalance date")

@@ -89,3 +89,9 @@ Thumbs.db
 *.backup
 # Native build outputs
 native/build/
+
+# Next.js web UI
+web/node_modules/
+web/.next/
+web/out/
+web/.env*.local
