@@ -36,7 +36,7 @@
 
 ## Recovery and Resilience
 
-- Replay-first: recover by reprocessing from Kafka/Hudi Bronze; avoid mutable state in serving (see [compute-strategy.md](./compute-strategy.md) for deterministic replay patterns).
+- Replay-first: recover by reprocessing from Kafka/Hudi Bronze; avoid mutable state in serving (see [compute-strategy.md](./compute_strategy.md) for deterministic replay patterns).
 - **RTO/RPO targets:** < 4 hours RTO for critical paths; < 1 hour RPO (within Kafka retention window).
 - **DR testing:** Quarterly cross-region restores for object storage, metadata, and ClickHouse; results documented and reviewed.
 - **Incident playbooks:** Documented and tested procedures for data leaks, key rotation, and replay misuse.

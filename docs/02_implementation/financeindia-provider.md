@@ -41,7 +41,7 @@ adjustment and enrichment belong to silver, not bronze.
 ## Usage
 
 ```bash
-pip install financeindia
+pip install "git+https://github.com/sandeep-jaiswar/financeindia@v0.5.0"   # 0.5.0 is not on PyPI (latest there is 0.2.2)
 champion etl financeindia --list
 champion etl financeindia delivery_bhavcopy --start 2026-07-01 --end 2026-07-31
 champion etl financeindia fo_lot_sizes
@@ -67,6 +67,42 @@ summary = provider.backfill("bse_bhavcopy", date(2026, 7, 1), date(2026, 7, 31))
   `--raw-only` for the lightest backfill.
 - `financeindia` is imported lazily. An older release without the research-data
   endpoints raises `FinanceIndiaUnavailableError` with an upgrade hint.
+
+## Silver layer: loading into ClickHouse
+
+`champion etl financeindia-load` (flow `financeindia_silver_flow`) parses the bronze output
+into typed ClickHouse tables. It fetches through the provider above, so raw files are still
+kept byte for byte.
+
+| Table | Content | History |
+| --- | --- | --- |
+| `delivery_daily` | Delivery quantity and % for every NSE security | 2022-06 onward |
+| `index_valuation_daily` | Close, P/E, P/B and dividend yield for every NSE index | 2017 onward |
+| `surveillance_daily` | GSM, ASM (long and short), ESM, pledge and other flags | recent days only; accumulates |
+| `fii_dii_daily` | FII/FPI and DII cash-market buy, sell and net | latest day; accumulates |
+| `nse_security_profile` | Sector, industry and sector P/E from the equity quote | one row per symbol |
+
+```bash
+champion etl financeindia-load --since 2025-01-01 --max-profiles 300
+champion etl financeindia-load --skip nse_security_profile --skip surveillance_daily
+```
+
+Behaviour:
+
+- **No re-inserts.** Each table first reads the dates it already holds and only requests
+  the missing trading days. The trading calendar comes from `normalized_equity_ohlc`, so
+  holidays never cost a request. A second run inserts nothing.
+- **Polite requests.** Quote lookups are one at a time, 1.5 s apart, with back-off on
+  throttling. If NSE keeps throttling, the loader stops and the next run continues with the
+  symbols still missing.
+- **Sector fallback.** `instrument_profile` uses the index-file sector first and the quote
+  sector (`sector_source = 'nse_equity_quote'`) only for symbols no index lists.
+- **Surveillance** cells equal to `100` mean "not flagged"; any other value is the stage.
+- **Known gap.** NSE published the 2022-08-08 delivery file as Excel, which the library
+  cannot parse, so that day is missing.
+
+The flow is registered as the Prefect deployment `financeindia-silver-daily`
+(weekdays 19:30 IST).
 
 ## Terms of use
 

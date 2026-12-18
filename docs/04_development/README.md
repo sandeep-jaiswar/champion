@@ -1,28 +1,23 @@
-# Development Guide
+# Development
 
-Everything you need to know to contribute to Champion.
+```bash
+make setup
+poetry run pytest tests/unit tests/integration/research -q
+poetry run ruff check src tests
+poetry run ruff format --check src tests
+make lint-md
+```
 
-## Getting Started
-
-- **[Setup Dev Environment](setup_dev_environment.md)** - Local development setup
-- **[Code Standards](code_standards.md)** - Coding conventions & style
-- **[Testing Strategy](testing_strategy.md)** - Unit, integration, e2e tests
-- **[Git Workflow](git_workflow.md)** - How to make PRs
-- **[Adding Components](adding_new_components.md)** - Create new scrapers/parsers
-
-## Before Contributing
-
-1. Read [Code Standards](code_standards.md)
-2. Setup [Dev Environment](setup_dev_environment.md)
-3. Review [Git Workflow](git_workflow.md)
-4. Check [Testing Strategy](testing_strategy.md)
-
-## Common Tasks
-
-- Adding a new data source? → [Adding Components](adding_new_components.md)
-- Fixing a bug? → [Testing Strategy](testing_strategy.md)
-- Submitting code? → [Git Workflow](git_workflow.md)
-
----
-
-See [Contributing](../../CONTRIBUTING.md) for general guidelines.
+- **Lint version**: CI uses ruff 0.1.x. Use the version in `poetry.lock`; a newer ruff formats
+  differently and produces noisy diffs.
+- **Dependencies**: edit `pyproject.toml`, then regenerate `poetry.lock` with the same Poetry
+  version that wrote it (see the header of `poetry.lock`); CI fails on a stale lock.
+- **New flows**: add the flow, then register it in
+  `src/champion/orchestration/deployments.py` and run `champion orchestrate deploy`.
+- **Idempotent loads**: a load must check what is already stored. See
+  [idempotency](../IDEMPOTENCY.md).
+- **Tests**: unit tests live in `tests/unit`, ClickHouse and flow tests in `tests/integration`.
+  A handful of ML, validation-report and quarterly-wiring tests fail on a clean `main`.
+- **Markdown**: `make lint-md` runs markdownlint with `.markdownlintrc.json`;
+  see [markdown linting](../markdown-linting.md).
+- **Security**: report issues as described in [SECURITY.md](../../SECURITY.md).

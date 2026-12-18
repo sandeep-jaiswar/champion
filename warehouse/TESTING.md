@@ -374,4 +374,4 @@ After successful testing:
 
 - ClickHouse Documentation: <https://clickhouse.com/docs>
 - Repository README: `/warehouse/README.md`
-- Architecture Documentation: `/docs/architecture/data-platform.md`
+- Architecture Documentation: `/docs/01_architecture/data_platform_detailed.md`

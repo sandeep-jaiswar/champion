@@ -269,7 +269,7 @@ All 27 tests passing ✅
 - [x] ClickHouse corporate_actions table DDL
 - [x] Unit tests (27 tests covering splits, bonuses, dividends)
 - [x] Integration tests for end-to-end flow
-- [x] Documentation updated (`docs/implementation/features.md`, `schemas/market-data/README.md`)
+- [x] Documentation updated (`docs/02_implementation/features.md`, `schemas/market-data/README.md`)
 - [x] Idempotent re-runs ensured
 - [x] Deterministic adjustments verified
 
@@ -297,6 +297,6 @@ All 27 tests passing ✅
 
 - `warehouse/clickhouse/init/01_create_tables.sql` (added corporate_actions table)
 - `schemas/market-data/README.md` (added CA adjustment documentation)
-- `docs/implementation/features.md` (this file, updated with CA details)
+- `docs/02_implementation/features.md` (this file, updated with CA details)
 
 Total: 6 new files, 3 modified files, ~45KB of code and documentation.

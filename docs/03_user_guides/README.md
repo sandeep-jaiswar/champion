@@ -1,21 +1,11 @@
-# User Guides
+# User guides
 
-How to use the Champion platform for various tasks.
+- [CLI usage](cli_usage.md): every command group
+- [Bulk deals setup](bulk_deals_setup.md)
+- Verification queries: [BSE data](bse_data_verification.md),
+  [fundamentals](fundamentals_verification.md),
+  [symbol master enrichment](symbol_master_enrichment_verification.md)
 
-## Core Guides
-
-- **[Running ETL Pipelines](running_etl_pipelines.md)** - Execute data collection workflows
-- **[CLI Usage](cli_usage.md)** - Use the unified Champion CLI
-- **[Querying Warehouse](querying_warehouse.md)** - Analyze data with ClickHouse
-- **[Feature Engineering](feature_engineering.md)** - Create features for analysis
-- **[Monitoring](monitoring_and_observability.md)** - Track pipeline health
-- **[Troubleshooting](troubleshooting_guide.md)** - Fix common issues
-
-## Verification Guides
-
-- **[BSE Data Verification](bse_data_verification.md)** - Verify BSE data quality
-- **[Fundamentals Verification](fundamentals_verification.md)** - Check fundamentals data
-
----
-
-Pick a guide based on what you want to do.
+For running the research tools see [research layer](../02_implementation/research-layer.md)
+and [backtesting](../02_implementation/backtesting.md). For monitoring see the
+[monitoring guide](../MONITORING_USAGE_GUIDE.md).

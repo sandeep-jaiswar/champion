@@ -426,4 +426,4 @@ Potential improvements:
 - [BSE Shareholding Pattern](https://www.bseindia.com/corporates/shpSecurities.aspx)
 - [BSE Financial Results](https://www.bseindia.com/corporates/Comp_Resultsnew.aspx)
 - [MCA Portal](https://www.mca.gov.in/mcafoportal/)
-- [Verification Queries](./verification/fundamentals-verification-queries.md)
+- [Verification Queries](../03_user_guides/fundamentals_verification.md)

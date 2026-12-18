@@ -1,146 +1,47 @@
-# Getting Started with Champion
+# Getting started
 
-Welcome to Champion - a production-grade stock market intelligence platform. This section helps you get up and running quickly.
+## Prerequisites
 
-## Quick Navigation
+- Python 3.11+ and [Poetry](https://python-poetry.org/)
+- ClickHouse and Redis (`start.sh` starts them; on Windows they run inside WSL)
+- Optional: Grafana and Prometheus for dashboards
 
-| Document | Time | For Whom |
-|----------|------|----------|
-| **[Installation & Setup](installation.md)** | 15 min | Everyone starting out |
-| **[Quick Start Guide](quick_start.md)** | 20 min | First-time users |
-| **[Architecture Overview](architecture_overview.md)** | 30 min | Understanding the system |
-| **[Troubleshooting Guide](troubleshooting.md)** | 10 min | When things go wrong |
-
-## What is Champion?
-
-Champion is a comprehensive stock market analytics platform that:
-
-- **Ingests** real-time and historical market data from NSE/BSE
-- **Processes** data through Polars (50-100x faster than Pandas)
-- **Stores** efficiently in Parquet + ClickHouse
-- **Orchestrates** pipelines with Prefect
-- **Analyzes** with feature engineering and ML
-- **Monitors** performance with MLflow + Prometheus
-
-## Architecture at a Glance
-
-```
-NSE/BSE APIs
-    ↓
-[Prefect Orchestration] → Automatic scheduling
-    ↓
-[Ingestion] → httpx with retry logic
-    ↓
-[Processing] → Polars (50-100x faster)
-    ↓
-[Storage] → Parquet Lake + ClickHouse
-    ↓
-[Analytics] → MLflow + Feature Store
-```
-
-## Technology Stack
-
-- **Language**: Python 3.12
-- **Data Processing**: Polars
-- **Orchestration**: Prefect 2.14+
-- **Warehouse**: ClickHouse
-- **Storage**: Parquet + Partitioned
-- **Streaming**: Kafka
-- **Metrics**: MLflow + Prometheus
-- **Infrastructure**: Docker + Compose
-
-## System Requirements
-
-- Python 3.12+
-- Docker & Docker Compose
-- 4GB+ RAM
-- 20GB+ disk space
-
-## Installation (Quick Version)
+## Install and start
 
 ```bash
-# 1. Clone repository
-git clone <repo>
-cd champion
-
-# 2. Install dependencies
-poetry install
-
-# 3. Start infrastructure
-docker-compose up -d
-
-# 4. Verify setup
-poetry run python -c "import champion; print('✅ Ready')"
+make setup          # poetry install, local services, preflight checks
+./start.sh          # ClickHouse, Redis, MLflow, Prefect, Prefect agent, API, Grafana
+./start.sh status
 ```
 
-**Full instructions:** See [Installation Guide](installation.md)
+Set `PYTHONUTF8=1` on Windows before running ETL or CLI commands. Configuration lives in
+`.env` (ClickHouse variables are described in
+[CLICKHOUSE_ENV_CONFIG.md](../../CLICKHOUSE_ENV_CONFIG.md)).
 
-## Your First ETL Run
+## First data load
 
 ```bash
-# 1. Start Prefect Server
-prefect server start &
-
-# 2. Trigger a flow
-prefect deployment run 'nse-bhavcopy-etl/nse-bhavcopy-daily'
-
-# 3. Monitor in UI
-# Open http://localhost:4200
+champion etl symbol-master
+champion etl ohlc                       # one trade date; see --help for ranges
+champion etl research-data              # indices, profiles, adjusted indicators
+champion etl financeindia-load --since 2025-01-01
+champion orchestrate deploy             # register daily schedules
 ```
 
-## Project Layout
+## First research query
 
-```
-champion/
-├── src/champion/           # Production code
-├── docs/                   # This documentation
-├── tests/                  # Test suite
-├── scripts/                # Operational scripts
-├── schemas/                # Data schemas
-└── config/                 # Configuration
+```bash
+champion research screen --style blend --limit 10
+curl http://127.0.0.1:8000/api/v1/research/capabilities
 ```
 
-## Common Tasks
+Swagger is at <http://127.0.0.1:8000/docs>, Prefect at <http://127.0.0.1:4200>.
 
-### Run Data Pipeline
+## Troubleshooting
 
-→ See [User Guide: Running ETL](../03_user_guides/running_etl_pipelines.md)
-
-### Query Data Warehouse
-
-→ See [User Guide: Querying Warehouse](../03_user_guides/querying_warehouse.md)
-
-### Add New Data Source
-
-→ See [Development: Adding Components](../04_development/adding_new_components.md)
-
-### Understand Architecture
-
-→ See [Architecture Overview](architecture_overview.md)
-
-## Key Concepts
-
-- **Bronze Layer**: Raw data as received
-- **Silver Layer**: Cleaned and validated
-- **Gold Layer**: Ready for analytics
-- **Prefect Flows**: Automated pipelines
-- **Feature Store**: Computed analytics features
-- **Event Streaming**: Real-time data via Kafka
-
-## Support & Resources
-
-- **Issues**: See [Troubleshooting](troubleshooting.md)
-- **Architecture**: See [Architecture Guide](../01_architecture/)
-- **Development**: See [Developer Guide](../04_development/)
-- **API Reference**: See [API Docs](../05_api_reference/)
-
-## Next Steps
-
-1. **Follow** the [Installation Guide](installation.md) (15 min)
-2. **Run** the [Quick Start](quick_start.md) (20 min)
-3. **Explore** [Architecture](architecture_overview.md) (30 min)
-4. **Join** development - see [Contributing](../../CONTRIBUTING.md)
-
----
-
-**Ready?** Start with [Installation](installation.md) →
+- **A route returns 404**: the API process predates the code. Stop it by its PID in
+  `logs/pids/api.pid`, then run `./start.sh`; it skips services that are already up.
+- **`UnicodeEncodeError` from MLflow**: set `PYTHONUTF8=1`.
+- **Scheduled flows never run**: check `./start.sh status` shows the Prefect agent as up.
+- **Row counts look doubled**: `ReplacingMergeTree` tables merge lazily; query with `FINAL`.
+- **`./stop.sh` killed a load**: it stops every `python.exe`. Wait for running ETL first.

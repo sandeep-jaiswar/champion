@@ -7,7 +7,7 @@ from champion.backtest.costs import IndiaDeliveryCosts
 from champion.backtest.engine import StrategyConfig, run_backtest
 from champion.backtest.tracking import EXPERIMENT, log_backtest, resolve_tracking_uri
 
-from tests.unit.test_backtest_engine import CFG, _world
+from ._backtest_world import CFG, _world
 
 
 def test_explicit_uri_always_wins_and_unreachable_server_falls_back(monkeypatch) -> None:

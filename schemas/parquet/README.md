@@ -287,7 +287,7 @@ poetry run pytest tests/
 ## References
 
 - **Avro Schemas**: `../market-data/`
-- **Data Platform Docs**: `../../docs/architecture/data-platform.md`
+- **Data Platform Docs**: `../../docs/01_architecture/data_platform_detailed.md`
 - **Validation Utilities**: `../../validation/`
 - **Parquet Spec**: <https://parquet.apache.org/docs/>
 - **JSON Schema Spec**: <https://json-schema.org/>
