@@ -586,24 +586,30 @@ def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
 
     from champion.api.config import get_api_settings
 
-    st = get_api_settings()
-    client = clickhouse_connect.get_client(
-        host=st.clickhouse_host,
-        port=st.clickhouse_port,
-        username=st.clickhouse_user,
-        password=st.clickhouse_password,
-        database=st.clickhouse_database,
-    )
     periods = pd.to_datetime(norm_df["period_end_date"], dayfirst=True, errors="coerce").dt.date
     valid = periods.dropna()
     if valid.empty:
         return norm_df, 0
-    rows = client.query(
-        "SELECT DISTINCT symbol, period_end_date, statement_type FROM quarterly_financials "
-        "WHERE period_end_date BETWEEN {lo:Date} AND {hi:Date} "
-        "AND (revenue_from_operations IS NOT NULL OR profit_loss_for_period IS NOT NULL)",
-        {"lo": valid.min(), "hi": valid.max()},
-    ).result_rows
+    try:
+        st = get_api_settings()
+        client = clickhouse_connect.get_client(
+            host=st.clickhouse_host,
+            port=st.clickhouse_port,
+            username=st.clickhouse_user,
+            password=st.clickhouse_password,
+            database=st.clickhouse_database,
+        )
+        rows = client.query(
+            "SELECT DISTINCT symbol, period_end_date, statement_type FROM quarterly_financials "
+            "WHERE period_end_date BETWEEN {lo:Date} AND {hi:Date} "
+            "AND (revenue_from_operations IS NOT NULL OR profit_loss_for_period IS NOT NULL)",
+            {"lo": valid.min(), "hi": valid.max()},
+        ).result_rows
+    except Exception as e:
+        # Skipping already-ingested filings is an optimisation. Without a reachable
+        # ClickHouse, keep every row and let the rest of the flow run.
+        logger.warning("skip_existing_check_unavailable", error=str(e))
+        return norm_df, 0
     existing = {(r[0], r[1], r[2]) for r in rows}
     keys = list(zip(norm_df["symbol"], periods, norm_df["statement_type"], strict=True))
     keep = [k not in existing for k in keys]
