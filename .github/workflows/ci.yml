@@ -97,6 +97,9 @@ jobs:
           poetry run champion warehouse load-equity-list --help > /dev/null && echo "✓ warehouse load-equity-list command works"
 
       - name: Run Pytest (unit tests)
+        env:
+          # The unit suite intentionally exercises the local file-store adapter.
+          MLFLOW_ALLOW_FILE_STORE: "true"
         run: |
           poetry run pytest tests/unit/ -v --cov=src --cov-report=term-missing --cov-report=xml --tb=short || test $? -eq 5 && echo "No unit tests found"
         timeout-minutes: 10
