@@ -207,7 +207,7 @@ def _to_parquet_frame(parsed: Any) -> pl.DataFrame:
                     else v
                     if isinstance(v, str)
                     else json.dumps(v, default=str)
-                    if isinstance(v, (dict, list))
+                    if isinstance(v, dict | list)
                     else str(v)
                     for row in parsed
                 ],
