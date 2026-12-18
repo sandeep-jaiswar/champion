@@ -30,7 +30,7 @@ COPY pyproject.toml poetry.lock ./
 RUN pip install --no-cache-dir poetry==2.5.3
 
 RUN poetry config virtualenvs.create false && \
-    poetry install --without dev --no-interaction --no-ansi 2>&1
+    poetry install --without dev --no-root --no-interaction --no-ansi 2>&1
 
 # Ensure critical packages are installed
 RUN pip install --no-cache-dir uvicorn fastapi typer
