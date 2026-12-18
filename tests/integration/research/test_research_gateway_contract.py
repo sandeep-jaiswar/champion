@@ -68,14 +68,23 @@ def test_mcp_enforces_row_and_date_bounds_before_service_dispatch() -> None:
     valid = {"symbol": "INFY", "start_date": "2026-01-01", "end_date": "2026-01-02", "limit": 1}
 
     assert asyncio.run(dispatcher.dispatch("get_price_history", valid))["ok"] is True
-    assert asyncio.run(
-        dispatcher.dispatch("get_price_history", {**valid, "limit": MAX_ROWS + 1})
-    )["error"]["code"] == "invalid_arguments"
-    assert asyncio.run(
-        dispatcher.dispatch("get_price_history", {**valid, "start_date": "2026-01-03"})
-    )["error"]["code"] == "invalid_arguments"
+    assert (
+        asyncio.run(dispatcher.dispatch("get_price_history", {**valid, "limit": MAX_ROWS + 1}))[
+            "error"
+        ]["code"]
+        == "invalid_arguments"
+    )
+    assert (
+        asyncio.run(
+            dispatcher.dispatch("get_price_history", {**valid, "start_date": "2026-01-03"})
+        )["error"]["code"]
+        == "invalid_arguments"
+    )
     too_long = {**valid, "end_date": "2036-01-03"}
-    assert asyncio.run(dispatcher.dispatch("get_price_history", too_long))["error"]["code"] == "invalid_arguments"
+    assert (
+        asyncio.run(dispatcher.dispatch("get_price_history", too_long))["error"]["code"]
+        == "invalid_arguments"
+    )
     assert MAX_DATE_SPAN_DAYS > 0
 
 

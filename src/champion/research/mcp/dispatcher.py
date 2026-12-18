@@ -38,7 +38,9 @@ class ResearchMCPDispatcher:
             try:
                 method = getattr(self._service, name)
             except AttributeError as exc:
-                raise MCPDispatchError("service_not_configured", f"Research service does not implement: {name}") from exc
+                raise MCPDispatchError(
+                    "service_not_configured", f"Research service does not implement: {name}"
+                ) from exc
             result = method(**validated)
             if inspect.isawaitable(result):
                 result = await result
@@ -74,28 +76,48 @@ class ResearchMCPDispatcher:
                 raise MCPDispatchError("invalid_arguments", f"{field} must be a non-empty string")
             if expected_type == "object" and not isinstance(value, dict):
                 raise MCPDispatchError("invalid_arguments", f"{field} must be an object")
-        if "limit" in arguments and (not isinstance(arguments["limit"], int) or isinstance(arguments["limit"], bool) or not 1 <= arguments["limit"] <= MAX_ROWS):
-            raise MCPDispatchError("invalid_arguments", f"limit must be an integer from 1 to {MAX_ROWS}")
+        if "limit" in arguments and (
+            not isinstance(arguments["limit"], int)
+            or isinstance(arguments["limit"], bool)
+            or not 1 <= arguments["limit"] <= MAX_ROWS
+        ):
+            raise MCPDispatchError(
+                "invalid_arguments", f"limit must be an integer from 1 to {MAX_ROWS}"
+            )
         for field in ("start_date", "end_date"):
             if field in arguments:
                 try:
                     arguments[field] = date.fromisoformat(arguments[field])
                 except (TypeError, ValueError) as exc:
-                    raise MCPDispatchError("invalid_arguments", f"{field} must be an ISO date") from exc
+                    raise MCPDispatchError(
+                        "invalid_arguments", f"{field} must be an ISO date"
+                    ) from exc
         if "start_date" in arguments and "end_date" in arguments:
             if arguments["end_date"] < arguments["start_date"]:
                 raise MCPDispatchError("invalid_arguments", "end_date must not precede start_date")
             if (arguments["end_date"] - arguments["start_date"]).days > MAX_DATE_SPAN_DAYS:
-                raise MCPDispatchError("invalid_arguments", f"date range cannot exceed {MAX_DATE_SPAN_DAYS} days")
+                raise MCPDispatchError(
+                    "invalid_arguments", f"date range cannot exceed {MAX_DATE_SPAN_DAYS} days"
+                )
         if name == "screen_peers":
             allowed_filters = {"sector", "industry", "min_market_cap", "max_market_cap"}
             unknown_filters = set(arguments["filters"]) - allowed_filters
             if unknown_filters:
-                raise MCPDispatchError("invalid_arguments", f"Unknown filter(s): {sorted(unknown_filters)}")
+                raise MCPDispatchError(
+                    "invalid_arguments", f"Unknown filter(s): {sorted(unknown_filters)}"
+                )
             for field in ("sector", "industry"):
-                if field in arguments["filters"] and not isinstance(arguments["filters"][field], str):
+                if field in arguments["filters"] and not isinstance(
+                    arguments["filters"][field], str
+                ):
                     raise MCPDispatchError("invalid_arguments", f"filters.{field} must be a string")
             for field in ("min_market_cap", "max_market_cap"):
-                if field in arguments["filters"] and (not isinstance(arguments["filters"][field], int | float) or isinstance(arguments["filters"][field], bool) or arguments["filters"][field] < 0):
-                    raise MCPDispatchError("invalid_arguments", f"filters.{field} must be a non-negative number")
+                if field in arguments["filters"] and (
+                    not isinstance(arguments["filters"][field], int | float)
+                    or isinstance(arguments["filters"][field], bool)
+                    or arguments["filters"][field] < 0
+                ):
+                    raise MCPDispatchError(
+                        "invalid_arguments", f"filters.{field} must be a non-negative number"
+                    )
         return arguments

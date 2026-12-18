@@ -312,8 +312,11 @@ def drop_existing_macro_rows(df: pl.DataFrame) -> tuple[pl.DataFrame, int]:
 
     st = get_api_settings()
     client = clickhouse_connect.get_client(
-        host=st.clickhouse_host, port=st.clickhouse_port, username=st.clickhouse_user,
-        password=st.clickhouse_password, database=st.clickhouse_database,
+        host=st.clickhouse_host,
+        port=st.clickhouse_port,
+        username=st.clickhouse_user,
+        password=st.clickhouse_password,
+        database=st.clickhouse_database,
     )
     dates = df["indicator_date"].cast(pl.Date)
     stored = client.query(

@@ -39,7 +39,11 @@ async def handle(dispatcher: ResearchMCPDispatcher, msg: dict[str, Any]) -> dict
     elif method == "ping":
         result = {}
     else:
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found"}}
+        return {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "error": {"code": -32601, "message": "Method not found"},
+        }
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
@@ -51,8 +55,11 @@ def build_dispatcher() -> ResearchMCPDispatcher:
 
     s = get_api_settings()
     client = clickhouse_connect.get_client(
-        host=s.clickhouse_host, port=s.clickhouse_port, username=s.clickhouse_user,
-        password=s.clickhouse_password, database=s.clickhouse_database,
+        host=s.clickhouse_host,
+        port=s.clickhouse_port,
+        username=s.clickhouse_user,
+        password=s.clickhouse_password,
+        database=s.clickhouse_database,
         settings={"readonly": 1},
     )
     repo = ClickHouseResearchRepository(client, database=s.clickhouse_database)
@@ -68,7 +75,11 @@ async def serve(dispatcher: ResearchMCPDispatcher) -> None:
         try:
             reply = await handle(dispatcher, json.loads(line))
         except json.JSONDecodeError:
-            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+            reply = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
         if reply is not None:
             sys.stdout.write(json.dumps(reply, default=str) + "\n")
             sys.stdout.flush()

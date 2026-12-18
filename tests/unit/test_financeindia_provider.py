@@ -6,7 +6,6 @@ from datetime import date
 
 import polars as pl
 import pytest
-
 from champion.providers import (
     DATASETS,
     FinanceIndiaProvider,
@@ -86,7 +85,7 @@ def test_fetch_writes_raw_meta_and_all_string_parquet(tmp_path):
     meta = json.loads((d / "_meta.json").read_text())
     assert meta["sha256"] == hashlib.sha256(raw).hexdigest() == r.sha256
     assert meta["method"] == "get_delivery_bhavcopy" and meta["args"] == ["30-07-2026"]
-    df = pl.read_parquet(d / "parsed.parquet")
+    df = pl.read_parquet(d / "parsed.parquet", hive_partitioning=False)
     assert df.schema == {"SYMBOL": pl.Utf8, "QTY": pl.Utf8}
     assert not list(d.glob("*.tmp"))
 
@@ -147,7 +146,7 @@ def test_snapshot_and_range_datasets(tmp_path):
     assert snap.status == "written" and "snapshot_date=" in snap.partition
     rng = p.fetch_range("corporate_actions_range", date(2026, 7, 1), date(2026, 7, 10))
     assert rng.partition == "from=2026-07-01_to=2026-07-10"
-    df = pl.read_parquet(rng.path.parent / "parsed.parquet")
+    df = pl.read_parquet(rng.path.parent / "parsed.parquet", hive_partitioning=False)
     assert df.to_dicts() == [{"symbol": "AAA", "subject": "Bonus 1:1", "exDate": "5"}]
 
 

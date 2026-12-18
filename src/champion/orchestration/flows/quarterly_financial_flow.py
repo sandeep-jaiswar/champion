@@ -573,12 +573,19 @@ def get_master(
     )
 
 
-def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+def filter_already_ingested(
+    norm_df: pd.DataFrame, *, required: bool = False
+) -> tuple[pd.DataFrame, int]:
     """Drop master rows whose (symbol, period_end_date, statement_type) is already stored.
 
     A stored row only counts if it carries real figures (revenue or profit), so
     filings that were previously saved empty are retried. Runs before any
     download/parse, so skipped filings cost nothing.
+
+    The check is an optimisation, so when ClickHouse is unreachable every row is kept.
+    With ``required=True`` (a run that writes to ClickHouse) the error is raised
+    instead: re-processing a stored filing whose download then fails could replace
+    its stored figures with an empty row.
     """
     if norm_df is None or len(norm_df) == 0:
         return norm_df, 0
@@ -586,21 +593,30 @@ def filter_already_ingested(norm_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
 
     from champion.api.config import get_api_settings
 
-    st = get_api_settings()
-    client = clickhouse_connect.get_client(
-        host=st.clickhouse_host, port=st.clickhouse_port, username=st.clickhouse_user,
-        password=st.clickhouse_password, database=st.clickhouse_database,
-    )
     periods = pd.to_datetime(norm_df["period_end_date"], dayfirst=True, errors="coerce").dt.date
     valid = periods.dropna()
     if valid.empty:
         return norm_df, 0
-    rows = client.query(
-        "SELECT DISTINCT symbol, period_end_date, statement_type FROM quarterly_financials "
-        "WHERE period_end_date BETWEEN {lo:Date} AND {hi:Date} "
-        "AND (revenue_from_operations IS NOT NULL OR profit_loss_for_period IS NOT NULL)",
-        {"lo": valid.min(), "hi": valid.max()},
-    ).result_rows
+    try:
+        st = get_api_settings()
+        client = clickhouse_connect.get_client(
+            host=st.clickhouse_host,
+            port=st.clickhouse_port,
+            username=st.clickhouse_user,
+            password=st.clickhouse_password,
+            database=st.clickhouse_database,
+        )
+        rows = client.query(
+            "SELECT DISTINCT symbol, period_end_date, statement_type FROM quarterly_financials "
+            "WHERE period_end_date BETWEEN {lo:Date} AND {hi:Date} "
+            "AND (revenue_from_operations IS NOT NULL OR profit_loss_for_period IS NOT NULL)",
+            {"lo": valid.min(), "hi": valid.max()},
+        ).result_rows
+    except Exception as e:
+        if required:
+            raise
+        logger.warning("skip_existing_check_unavailable", error=str(e))
+        return norm_df, 0
     existing = {(r[0], r[1], r[2]) for r in rows}
     keys = list(zip(norm_df["symbol"], periods, norm_df["statement_type"], strict=True))
     keep = [k not in existing for k in keys]
@@ -819,9 +835,13 @@ def quarterly_financials_etl_flow(
         mlflow.log_metric("records_found", records_found)
         skipped_existing = 0
         if skip_existing:
-            norm_df, skipped_existing = filter_already_ingested(norm_df)
+            norm_df, skipped_existing = filter_already_ingested(
+                norm_df, required=load_to_clickhouse
+            )
             mlflow.log_metric("skipped_existing", skipped_existing)
-            logger.info("skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df))
+            logger.info(
+                "skipped_already_ingested", skipped=skipped_existing, remaining=len(norm_df)
+            )
 
         saved_files, index_to_path = download_quarterly_documents_task(norm_df=norm_df)
         mlflow.log_metric("documents_downloaded", len(saved_files))

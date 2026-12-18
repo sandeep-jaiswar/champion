@@ -35,7 +35,15 @@ def test_dispatcher_calls_service_without_database_or_sql_surface():
 
 def test_dispatcher_rejects_unknown_fields_and_unbounded_ranges():
     dispatcher = ResearchMCPDispatcher(FakeResearchService())
-    unknown = dispatch(dispatcher, "get_price_history", {"symbol": "INFY", "start_date": "2026-01-01", "end_date": "2026-01-02", "sql": "select 1"})
-    too_wide = dispatch(dispatcher, "get_price_history", {"symbol": "INFY", "start_date": "2010-01-01", "end_date": "2026-01-02"})
+    unknown = dispatch(
+        dispatcher,
+        "get_price_history",
+        {"symbol": "INFY", "start_date": "2026-01-01", "end_date": "2026-01-02", "sql": "select 1"},
+    )
+    too_wide = dispatch(
+        dispatcher,
+        "get_price_history",
+        {"symbol": "INFY", "start_date": "2010-01-01", "end_date": "2026-01-02"},
+    )
     assert unknown["error"]["code"] == "invalid_arguments"
     assert too_wide["error"]["code"] == "invalid_arguments"

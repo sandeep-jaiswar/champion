@@ -42,7 +42,9 @@ def get_research_service(
 
     if clickhouse.client is None:
         raise HTTPException(status_code=503, detail="ClickHouse is not connected")
-    repository = ClickHouseResearchRepository(clickhouse.client, database=settings.clickhouse_database)
+    repository = ClickHouseResearchRepository(
+        clickhouse.client, database=settings.clickhouse_database
+    )
     return ClickHouseResearchService(repository)
 
 
@@ -93,8 +95,12 @@ async def get_research_capabilities() -> ResearchEnvelope[dict[str, object]]:
             "authentication": "local_single_user",
             "human_approval_required_for_publication": True,
             "tools": [
-                "get_price_history", "get_latest_price", "get_indicators",
-                "get_corporate_actions", "list_indices", "get_index_constituents",
+                "get_price_history",
+                "get_latest_price",
+                "get_indicators",
+                "get_corporate_actions",
+                "list_indices",
+                "get_index_constituents",
             ],
             "max_limit": MAX_LIMIT,
         },
@@ -111,7 +117,9 @@ async def get_price_history(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchEnvelope[list[PriceRecord]]:
     _validate_range(from_date, to_date)
-    payload = await _resolve(service.get_price_history(_validate_symbol(symbol), from_date, to_date, limit))
+    payload = await _resolve(
+        service.get_price_history(_validate_symbol(symbol), from_date, to_date, limit)
+    )
     return _envelope(payload, payload.data)
 
 
@@ -139,14 +147,18 @@ async def get_indicators(
     _validate_range(from_date, to_date)
     try:
         payload = await _resolve(
-            service.get_indicators(_validate_symbol(symbol), name.lower(), period, from_date, to_date, limit)
+            service.get_indicators(
+                _validate_symbol(symbol), name.lower(), period, from_date, to_date, limit
+            )
         )
     except ValueError as exc:  # unsupported indicator/period is a client error, not a 500
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _envelope(payload, payload.data)
 
 
-@router.get("/corporate-actions/{symbol}", response_model=ResearchEnvelope[list[CorporateActionRecord]])
+@router.get(
+    "/corporate-actions/{symbol}", response_model=ResearchEnvelope[list[CorporateActionRecord]]
+)
 async def get_corporate_actions(
     symbol: str,
     from_date: date | None = Query(None, alias="from"),
@@ -170,7 +182,9 @@ async def list_indices(
     return _envelope(payload, payload.data)
 
 
-@router.get("/indices/{index_name}/constituents", response_model=ResearchEnvelope[list[IndexRecord]])
+@router.get(
+    "/indices/{index_name}/constituents", response_model=ResearchEnvelope[list[IndexRecord]]
+)
 async def get_index_constituents(
     index_name: str,
     limit: int = Query(500, ge=1, le=MAX_LIMIT),

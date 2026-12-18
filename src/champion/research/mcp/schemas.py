@@ -25,7 +25,9 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "resolve_instrument",
         "description": "Resolve a local exchange symbol to Champion instrument identities.",
-        "inputSchema": _schema({"query": {"type": "string", "minLength": 1, "maxLength": 128}}, ["query"]),
+        "inputSchema": _schema(
+            {"query": {"type": "string", "minLength": 1, "maxLength": 128}}, ["query"]
+        ),
     },
     {
         "name": "get_price_history",
@@ -80,14 +82,21 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "get_macro_series",
         "description": "Read a bounded macroeconomic time series.",
         "inputSchema": _schema(
-            {"series": {"type": "string", "minLength": 1, "maxLength": 128}, "start_date": _DATE, "end_date": _DATE, "limit": _ROWS},
+            {
+                "series": {"type": "string", "minLength": 1, "maxLength": 128},
+                "start_date": _DATE,
+                "end_date": _DATE,
+                "limit": _ROWS,
+            },
             ["series", "start_date", "end_date"],
         ),
     },
     {
         "name": "get_data_lineage",
         "description": "Read lineage metadata for a named dataset or snapshot.",
-        "inputSchema": _schema({"dataset": {"type": "string", "minLength": 1, "maxLength": 128}}, ["dataset"]),
+        "inputSchema": _schema(
+            {"dataset": {"type": "string", "minLength": 1, "maxLength": 128}}, ["dataset"]
+        ),
     },
 )
 

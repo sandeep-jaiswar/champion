@@ -141,9 +141,19 @@ class ClickHouseResearchRepository(ResearchRepository):
         rows = self._client.query(query, parameters).result_rows
         data = [
             {
-                "symbol": r[0], "instrument_id": r[1], "trade_date": r[2], "open": r[3],
-                "high": r[4], "low": r[5], "close": r[6], "volume": r[7], "turnover": r[8],
-                "source": r[9], "schema_version": r[10], "event_id": r[11], "ingest_time": r[12],
+                "symbol": r[0],
+                "instrument_id": r[1],
+                "trade_date": r[2],
+                "open": r[3],
+                "high": r[4],
+                "low": r[5],
+                "close": r[6],
+                "volume": r[7],
+                "turnover": r[8],
+                "source": r[9],
+                "schema_version": r[10],
+                "event_id": r[11],
+                "ingest_time": r[12],
             }
             for r in rows
         ]
@@ -186,10 +196,24 @@ class ClickHouseResearchRepository(ResearchRepository):
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(query, parameters).result_rows
         fields = (
-            "symbol", "period_end_date", "statement_type", "period_type", "filing_date",
-            "company_name", "cin", "audited_status", "revenue", "profit_loss",
-            "eps", "total_assets", "total_equity", "cash_and_cash_equivalents", "source",
-            "schema_version", "event_id", "ingest_time",
+            "symbol",
+            "period_end_date",
+            "statement_type",
+            "period_type",
+            "filing_date",
+            "company_name",
+            "cin",
+            "audited_status",
+            "revenue",
+            "profit_loss",
+            "eps",
+            "total_assets",
+            "total_equity",
+            "cash_and_cash_equivalents",
+            "source",
+            "schema_version",
+            "event_id",
+            "ingest_time",
         )
         data = [dict(zip(fields, row, strict=True)) for row in rows]
         return self._envelope(data, dataset="quarterly_financials")
@@ -226,11 +250,28 @@ class ClickHouseResearchRepository(ResearchRepository):
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(query, parameters).result_rows
         fields = (
-            "symbol", "ex_date", "ca_id", "action_type", "purpose", "record_date",
-            "face_value", "split_old_shares", "split_new_shares", "bonus_new_shares",
-            "bonus_existing", "dividend_amount", "dividend_type", "rights_shares",
-            "rights_existing", "rights_price", "adjustment_factor", "status", "source",
-            "schema_version", "event_id", "ingest_time",
+            "symbol",
+            "ex_date",
+            "ca_id",
+            "action_type",
+            "purpose",
+            "record_date",
+            "face_value",
+            "split_old_shares",
+            "split_new_shares",
+            "bonus_new_shares",
+            "bonus_existing",
+            "dividend_amount",
+            "dividend_type",
+            "rights_shares",
+            "rights_existing",
+            "rights_price",
+            "adjustment_factor",
+            "status",
+            "source",
+            "schema_version",
+            "event_id",
+            "ingest_time",
         )
         data = [dict(zip(fields, row, strict=True)) for row in rows]
         return self._envelope(data, dataset="corporate_actions")
@@ -265,7 +306,14 @@ class ClickHouseResearchRepository(ResearchRepository):
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(query, parameters).result_rows
         data = [
-            {"symbol": row[0], "trade_date": row[1], "name": indicator.lower(), "period": period, "value": row[2], "feature_timestamp": row[3]}
+            {
+                "symbol": row[0],
+                "trade_date": row[1],
+                "name": indicator.lower(),
+                "period": period,
+                "value": row[2],
+                "feature_timestamp": row[3],
+            }
             for row in rows
         ]
         return self._envelope(data, dataset="features_equity_indicators")
@@ -302,9 +350,21 @@ class ClickHouseResearchRepository(ResearchRepository):
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(query, parameters).result_rows
         fields = (
-            "index_name", "symbol", "effective_date", "company_name", "weight",
-            "free_float_market_cap", "shares_for_index", "action", "sector", "industry",
-            "isin", "source", "schema_version", "event_id", "ingest_time",
+            "index_name",
+            "symbol",
+            "effective_date",
+            "company_name",
+            "weight",
+            "free_float_market_cap",
+            "shares_for_index",
+            "action",
+            "sector",
+            "industry",
+            "isin",
+            "source",
+            "schema_version",
+            "event_id",
+            "ingest_time",
         )
         data = [dict(zip(fields, row, strict=True)) for row in rows]
         return self._envelope(data, dataset="index_constituent", data_as_of=as_of_date)
@@ -313,7 +373,9 @@ class ClickHouseResearchRepository(ResearchRepository):
     def _like(text: str) -> str:
         return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-    def resolve_instrument(self, query: str, *, limit: int = 10) -> ResearchEnvelope[list[dict[str, Any]]]:
+    def resolve_instrument(
+        self, query: str, *, limit: int = 10
+    ) -> ResearchEnvelope[list[dict[str, Any]]]:
         limit = self._limit(limit)
         text = query.strip()
         if not text:
@@ -329,8 +391,13 @@ class ClickHouseResearchRepository(ResearchRepository):
         params = {"exact": text.upper(), "raw": text, "pattern": self._like(text), "limit": limit}
         rows = self._client.query(sql, params).result_rows
         data = [
-            {"symbol": r[0], "company_name": r[1], "isin": r[2], "sector": r[3],
-             "has_financials": bool(r[4])}
+            {
+                "symbol": r[0],
+                "company_name": r[1],
+                "isin": r[2],
+                "sector": r[3],
+                "has_financials": bool(r[4]),
+            }
             for r in rows
         ]
         return self._envelope(data, dataset="instrument_profile")
@@ -347,9 +414,9 @@ class ClickHouseResearchRepository(ResearchRepository):
         unknown = set(filters) - allowed
         if unknown:
             raise ValueError(f"unsupported filters: {sorted(unknown)}")
-        as_of = self._client.query(
-            f"SELECT max(TradDt) FROM {self._table('prices')}"
-        ).result_rows[0][0]
+        as_of = self._client.query(f"SELECT max(TradDt) FROM {self._table('prices')}").result_rows[
+            0
+        ][0]
         if as_of is None:
             return self._envelope([], dataset="normalized_equity_ohlc")
         cap = "(px.close * sh.paid_up / sh.face)"
@@ -388,25 +455,36 @@ class ClickHouseResearchRepository(ResearchRepository):
             LIMIT {{limit:UInt32}}"""
         rows = self._client.query(sql, params).result_rows
         data = [
-            {"symbol": r[0], "company_name": r[1], "sector": r[2], "close": r[3],
-             "market_cap_cr": round(r[4], 2)}
+            {
+                "symbol": r[0],
+                "company_name": r[1],
+                "sector": r[2],
+                "close": r[3],
+                "market_cap_cr": round(r[4], 2),
+            }
             for r in rows
         ]
         env = self._envelope(
             data,
             dataset="instrument_profile+normalized_equity_ohlc+quarterly_financials",
             data_as_of=as_of,
-            warnings=[ResearchWarning(
-                code="derived_market_cap",
-                message="Market cap = latest close x paid-up capital / face value (INR crore); "
-                "sector is NSE index Industry and is known only for index members.",
-                severity="info",
-            )],
+            warnings=[
+                ResearchWarning(
+                    code="derived_market_cap",
+                    message="Market cap = latest close x paid-up capital / face value (INR crore); "
+                    "sector is NSE index Industry and is known only for index members.",
+                    severity="info",
+                )
+            ],
         )
         return env
 
     def get_macro_series(
-        self, series: str, *, from_date: date | None = None, to_date: date | None = None,
+        self,
+        series: str,
+        *,
+        from_date: date | None = None,
+        to_date: date | None = None,
         limit: int = 500,
     ) -> ResearchEnvelope[list[dict[str, Any]]]:
         self._date_range(from_date, to_date)

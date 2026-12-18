@@ -14,3 +14,7 @@ PYTEST_TEMP_DIR = PROJECT_ROOT / ".pytest_data"
 PYTEST_TEMP_DIR.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("PYTEST_RUNNING", "1")
 os.environ.setdefault("PYTEST_TEMP_DIR", str(PYTEST_TEMP_DIR))
+
+# Never talk to a tracking server from unit tests: the default
+# (http://localhost:5000) makes MLflow retry for minutes when nothing listens there.
+os.environ.setdefault("MLFLOW_TRACKING_URI", (PYTEST_TEMP_DIR / "mlruns").as_uri())

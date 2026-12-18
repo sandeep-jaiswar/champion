@@ -42,6 +42,9 @@ python-dateutil = "^2.8.0"
 
 # ============ Orchestration & Workflow ============
 prefect = "^2.20.17"
+# Prefect 2.20.x subclasses anyio.TaskGroup and breaks on anyio >= 4.14
+# ("Can't instantiate abstract class GatherTaskGroup"). Lift when Prefect is upgraded.
+anyio = ">=4.0,<4.14"
 
 # ============ Streaming & Events ============
 confluent-kafka = { extras = ["avro"], version = "^2.3.0" }
