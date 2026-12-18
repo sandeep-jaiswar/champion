@@ -1,4 +1,4 @@
-"""Honest multi-leg options strategy backtester with daily MTM and Indian F&O costs."""
+"""Honest multi-leg options strategy backtester with daily MTM, TP/SL exits, and Indian F&O costs."""
 
 from __future__ import annotations
 
@@ -34,6 +34,8 @@ CANDIDATE_STRATEGIES = (
     "SHORT_STRANGLE",
 )
 
+DEFAULT_COLLATERAL_YIELD = 0.055  # conservative 5.5% net T-bill / LiquidBees collateral yield
+
 
 @dataclass(frozen=True)
 class OptionsBacktestConfig:
@@ -44,11 +46,15 @@ class OptionsBacktestConfig:
     start: date = date(2018, 1, 1)
     end: date = date(2026, 12, 16)
     hold_days: int = 5
-    dte_days: int = 14
+    dte_days: int = 21
     initial_capital: float = 2_000_000.0
     risk_budget_pct: float = 0.15
     max_lots: int = 20
     risk_free_rate_fallback: float = 0.065
+    take_profit_credit_pct: float | None = 0.50
+    stop_loss_credit_mult: float | None = 2.0
+    vol_target_annual: float | None = 0.16
+    collateral_yield_annual: float = 0.0
 
     def validate(self) -> None:
         if self.symbol.upper() not in UNDERLYING_SPECS:
@@ -73,7 +79,7 @@ class OptionsBacktestResult:
 
     config: OptionsBacktestConfig
     stats: dict[str, float]
-    equity: pd.DataFrame  # index trade_date; columns: strategy, spot_benchmark, net_delta, net_vega, net_theta
+    equity: pd.DataFrame  # index trade_date; columns: strategy, strategy_collateral, spot_benchmark, net_delta, net_vega, net_theta
     trades: pd.DataFrame
     notes: list[str] = field(default_factory=list)
 
@@ -127,6 +133,37 @@ def performance_stats(
     }
 
 
+def _scaled_budget(
+    capital: float,
+    risk_budget_pct: float,
+    iv_in: float,
+    vol_target_annual: float | None,
+) -> float:
+    if vol_target_annual is None or iv_in <= 0:
+        return capital * risk_budget_pct
+    scale = float(np.clip(vol_target_annual / max(iv_in, 0.08), 0.50, 1.35))
+    return capital * risk_budget_pct * scale
+
+
+def _check_early_exit(
+    *,
+    entry_mtm: float,
+    pos_mtm: float,
+    take_profit_credit_pct: float | None,
+    stop_loss_credit_mult: float | None,
+) -> str | None:
+    """Evaluate credit-spread TP / SL rules on daily MTM close."""
+    if entry_mtm >= -1e-6:
+        return None
+    credit = -entry_mtm
+    unrealized = pos_mtm - entry_mtm
+    if take_profit_credit_pct is not None and unrealized >= credit * take_profit_credit_pct:
+        return "TAKE_PROFIT"
+    if stop_loss_credit_mult is not None and unrealized <= -credit * stop_loss_credit_mult:
+        return "STOP_LOSS"
+    return None
+
+
 def simulate_single_trade(
     panel: pd.DataFrame,
     signal_idx: int,
@@ -139,37 +176,37 @@ def simulate_single_trade(
     capital: float,
     risk_budget_pct: float = 0.15,
     max_lots: int = 20,
+    take_profit_credit_pct: float | None = 0.50,
+    stop_loss_credit_mult: float | None = 2.0,
+    vol_target_annual: float | None = 0.16,
 ) -> dict[str, Any] | None:
     """Simulate one trade signalled at ``signal_idx`` close, entered at ``signal_idx + 1``.
 
-    Returns entry/exit metrics, INR PnL, and return on locked margin (``rom``).
+    Honors daily TP/SL exit checks across the holding window so ML payoff labels
+    match live backtest execution identically.
     """
     entry_idx = signal_idx + 1
-    exit_idx = entry_idx + hold_days
-    if exit_idx >= len(panel):
+    max_exit_idx = entry_idx + hold_days
+    if max_exit_idx >= len(panel):
         return None
 
     spec = UNDERLYING_SPECS[symbol.upper()]
     row_in = panel.iloc[entry_idx]
-    row_out = panel.iloc[exit_idx]
     spot_in = float(row_in["spot"])
-    spot_out = float(row_out["spot"])
     iv_in = float(row_in["iv_proxy"])
-    iv_out = float(row_out["iv_proxy"])
     r_in = float(row_in.get("risk_free_rate", 0.065) or 0.065)
-    r_out = float(row_out.get("risk_free_rate", 0.065) or 0.065)
 
     if not (np.isfinite(spot_in) and np.isfinite(iv_in) and spot_in > 0 and iv_in > 0):
-        return None
-    if not (np.isfinite(spot_out) and np.isfinite(iv_out) and spot_out > 0 and iv_out > 0):
         return None
 
     t_in = dte_days / 365.0
     if strategy == "NO_TRADE":
+        row_out = panel.iloc[max_exit_idx]
         return {
             "signal_date": panel.iloc[signal_idx]["trade_date"],
             "entry_date": row_in["trade_date"],
             "exit_date": row_out["trade_date"],
+            "exit_reason": "CASH",
             "strategy": "NO_TRADE",
             "lots": 0,
             "margin_inr": 0.0,
@@ -194,7 +231,7 @@ def simulate_single_trade(
     if unit_margin <= 0:
         return None
 
-    budget = capital * risk_budget_pct
+    budget = _scaled_budget(capital, risk_budget_pct, iv_in, vol_target_annual)
     lots = min(max_lots, max(1, int(budget // unit_margin)))
     legs = [
         OptionLeg(
@@ -214,9 +251,39 @@ def simulate_single_trade(
     entry_mtm = sum(leg.qty * leg.entry_price * spec.lot_size for leg in legs)
     entry_fee = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False)
 
-    days_held = max((pd.Timestamp(row_out["trade_date"]) - pd.Timestamp(row_in["trade_date"])).days, 1)
-    t_rem = max((dte_days - days_held) / 365.0, 0.0)
-    exit_mtm = value_legs(legs, spot_out, t_rem, r_out, iv_out, lot_size=spec.lot_size)
+    exit_idx = max_exit_idx
+    exit_reason = "HOLD_EXPIRY"
+    exit_mtm = entry_mtm
+    t_rem = t_in
+    spot_out = spot_in
+    iv_out = iv_in
+    r_out = r_in
+
+    for d in range(entry_idx + 1, max_exit_idx + 1):
+        row_d = panel.iloc[d]
+        spot_d = float(row_d["spot"])
+        iv_d = float(row_d["iv_proxy"])
+        r_d = float(row_d.get("risk_free_rate", 0.065) or 0.065)
+        if not (np.isfinite(spot_d) and np.isfinite(iv_d) and spot_d > 0 and iv_d > 0):
+            return None
+        days_held = max((pd.Timestamp(row_d["trade_date"]) - pd.Timestamp(row_in["trade_date"])).days, 1)
+        t_d = max((dte_days - days_held) / 365.0, 0.0)
+        mtm_d = value_legs(legs, spot_d, t_d, r_d, iv_d, lot_size=spec.lot_size)
+        reason = _check_early_exit(
+            entry_mtm=entry_mtm,
+            pos_mtm=mtm_d,
+            take_profit_credit_pct=take_profit_credit_pct,
+            stop_loss_credit_mult=stop_loss_credit_mult,
+        )
+        exit_idx = d
+        exit_mtm = mtm_d
+        t_rem = t_d
+        spot_out = spot_d
+        iv_out = iv_d
+        r_out = r_d
+        if reason is not None:
+            exit_reason = reason
+            break
 
     exit_legs = [
         OptionLeg(
@@ -236,7 +303,8 @@ def simulate_single_trade(
     return {
         "signal_date": panel.iloc[signal_idx]["trade_date"],
         "entry_date": row_in["trade_date"],
-        "exit_date": row_out["trade_date"],
+        "exit_date": panel.iloc[exit_idx]["trade_date"],
+        "exit_reason": exit_reason,
         "strategy": strategy,
         "lots": lots,
         "margin_inr": float(margin),
@@ -254,11 +322,14 @@ def build_strategy_payoff_table(
     *,
     symbol: str,
     hold_days: int = 5,
-    dte_days: int = 14,
+    dte_days: int = 21,
     costs: IndiaOptionsCosts | None = None,
     reference_capital: float = 2_000_000.0,
     risk_budget_pct: float = 0.15,
     strategies: tuple[str, ...] = CANDIDATE_STRATEGIES,
+    take_profit_credit_pct: float | None = 0.50,
+    stop_loss_credit_mult: float | None = 2.0,
+    vol_target_annual: float | None = 0.16,
 ) -> pd.DataFrame:
     """Compute net-of-cost return-on-margin (``rom_<STRATEGY>``) for every signal date."""
     costs = costs or IndiaOptionsCosts()
@@ -281,6 +352,9 @@ def build_strategy_payoff_table(
                 costs=costs,
                 capital=reference_capital,
                 risk_budget_pct=risk_budget_pct,
+                take_profit_credit_pct=take_profit_credit_pct,
+                stop_loss_credit_mult=stop_loss_credit_mult,
+                vol_target_annual=vol_target_annual,
             )
             rec[f"rom_{strat}"] = sim["rom"] if sim is not None else np.nan
         rows.append(rec)
@@ -294,7 +368,7 @@ def run_options_backtest(
     signals: pd.Series | None = None,
     costs: IndiaOptionsCosts | None = None,
 ) -> OptionsBacktestResult:
-    """Run a non-overlapping rolling options backtest with daily MTM and Greek tracking."""
+    """Run a non-overlapping rolling options backtest with daily MTM, TP/SL, and Greek tracking."""
     config.validate()
     costs = costs or IndiaOptionsCosts()
     spec = UNDERLYING_SPECS[config.symbol.upper()]
@@ -312,6 +386,7 @@ def run_options_backtest(
         sig_series = pd.Series(config.strategy, index=work["trade_date_dt"])
 
     cash = float(config.initial_capital)
+    collateral_cum_interest = 0.0
     daily_rows: list[dict[str, Any]] = []
     trade_rows: list[dict[str, Any]] = []
 
@@ -324,7 +399,7 @@ def run_options_backtest(
             strat = "NO_TRADE"
 
         entry_idx = idx + 1
-        exit_idx = min(entry_idx + config.hold_days, len(work) - 1)
+        max_exit_idx = min(entry_idx + config.hold_days, len(work) - 1)
         row_in = work.iloc[entry_idx]
         spot_in = float(row_in["spot"])
         iv_in = float(row_in["iv_proxy"])
@@ -348,23 +423,31 @@ def run_options_backtest(
             entry_mtm = 0.0
             entry_fee = 0.0
         else:
-            lots = min(config.max_lots, max(1, int((cash * config.risk_budget_pct) // unit_margin)))
-            legs = build_strategy_legs(
-                strat,
-                spot_in,
-                t_in,
-                r_in,
-                iv_in,
-                strike_step=spec.strike_step,
-                lots=lots,
+            budget = _scaled_budget(
+                cash, config.risk_budget_pct, iv_in, config.vol_target_annual
             )
-            margin = margin_requirement(strat, legs, spot_in, lot_size=spec.lot_size)
-            entry_mtm = value_legs(legs, spot_in, t_in, r_in, iv_in, lot_size=spec.lot_size)
+            lots = min(config.max_lots, max(1, int(budget // unit_margin)))
+            legs = [
+                OptionLeg(
+                    option_type=leg.option_type,
+                    strike=leg.strike,
+                    qty=leg.qty * lots,
+                    target_delta=leg.target_delta,
+                    entry_price=leg.entry_price,
+                    delta=leg.delta,
+                    gamma=leg.gamma,
+                    theta=leg.theta,
+                    vega=leg.vega,
+                )
+                for leg in unit_legs
+            ]
+            margin = unit_margin * lots
+            entry_mtm = sum(leg.qty * leg.entry_price * spec.lot_size for leg in legs)
             entry_fee = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False)
             cash -= entry_mtm + entry_fee
 
-        # Daily MTM across holding window
-        for d in range(entry_idx, exit_idx + 1):
+        actual_exit_idx = max_exit_idx
+        for d in range(entry_idx, max_exit_idx + 1):
             row_d = work.iloc[d]
             spot_d = float(row_d["spot"])
             iv_d = float(row_d["iv_proxy"])
@@ -375,11 +458,25 @@ def run_options_backtest(
             if legs:
                 greeks = portfolio_greeks(legs, spot_d, t_rem, r_d, iv_d, lot_size=spec.lot_size)
                 pos_mtm = greeks["price"]
+                early_reason = (
+                    _check_early_exit(
+                        entry_mtm=entry_mtm,
+                        pos_mtm=pos_mtm,
+                        take_profit_credit_pct=config.take_profit_credit_pct,
+                        stop_loss_credit_mult=config.stop_loss_credit_mult,
+                    )
+                    if d > entry_idx
+                    else None
+                )
             else:
                 greeks = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
                 pos_mtm = 0.0
+                early_reason = None
 
-            if d == exit_idx and legs:
+            should_exit = bool(legs) and (d == max_exit_idx or early_reason is not None)
+            exit_reason = early_reason or "HOLD_EXPIRY"
+
+            if should_exit:
                 exit_legs = [
                     OptionLeg(
                         option_type=leg.option_type,
@@ -398,6 +495,7 @@ def run_options_backtest(
                         "signal_date": sig_date,
                         "entry_date": row_in["trade_date_dt"],
                         "exit_date": row_d["trade_date_dt"],
+                        "exit_reason": exit_reason,
                         "strategy": strat,
                         "spot_entry": spot_in,
                         "spot_exit": spot_d,
@@ -412,13 +510,25 @@ def run_options_backtest(
                     }
                 )
                 equity_d = cash
+                actual_exit_idx = d
             else:
                 equity_d = cash + pos_mtm
+
+            if daily_rows:
+                pledged_base = max(equity_d - margin * 0.15, 0.0)
+                col_rate = config.collateral_yield_annual if config.collateral_yield_annual > 0 else DEFAULT_COLLATERAL_YIELD
+                collateral_cum_interest += pledged_base * (col_rate / TRADING_DAYS)
+
+            pure_equity_d = equity_d + (
+                collateral_cum_interest if config.collateral_yield_annual > 0 else 0.0
+            )
+            collateral_equity_d = equity_d + collateral_cum_interest
 
             daily_rows.append(
                 {
                     "trade_date": pd.Timestamp(row_d["trade_date_dt"]),
-                    "strategy": equity_d,
+                    "strategy": pure_equity_d,
+                    "strategy_collateral": collateral_equity_d,
                     "spot_benchmark": config.initial_capital * (spot_d / spot_start),
                     "net_delta": greeks["delta"],
                     "net_gamma": greeks["gamma"],
@@ -426,8 +536,10 @@ def run_options_backtest(
                     "net_vega": greeks["vega"],
                 }
             )
+            if should_exit:
+                break
 
-        idx = exit_idx
+        idx = actual_exit_idx
 
     equity_df = (
         pd.DataFrame(daily_rows)
@@ -438,6 +550,7 @@ def run_options_backtest(
     trades_df = pd.DataFrame(trade_rows)
 
     strat_stats = performance_stats(equity_df["strategy"])
+    col_stats = performance_stats(equity_df["strategy_collateral"])
     bench_stats = performance_stats(equity_df["spot_benchmark"])
 
     n_trades = int(len(trades_df))
@@ -450,14 +563,21 @@ def run_options_backtest(
         profit_factor = float(gross_profit / gross_loss) if gross_loss > 1e-9 else float("inf")
         total_fees = float(trades_df["fees_inr"].sum())
         avg_rom = float(trades_df["rom"].mean())
+        tp_rate = float((trades_df["exit_reason"] == "TAKE_PROFIT").mean())
+        sl_rate = float((trades_df["exit_reason"] == "STOP_LOSS").mean())
     else:
         win_rate = 0.0
         profit_factor = 0.0
         total_fees = 0.0
         avg_rom = 0.0
+        tp_rate = 0.0
+        sl_rate = 0.0
 
     stats = {
         **strat_stats,
+        "collateral_cagr": col_stats["cagr"],
+        "collateral_sharpe": col_stats["sharpe"],
+        "collateral_max_drawdown": col_stats["max_drawdown"],
         "benchmark_total_return": bench_stats["total_return"],
         "benchmark_cagr": bench_stats["cagr"],
         "benchmark_volatility": bench_stats["volatility"],
@@ -468,14 +588,16 @@ def run_options_backtest(
         "win_rate": win_rate,
         "profit_factor": profit_factor if math.isfinite(profit_factor) else 99.0,
         "avg_trade_rom": avg_rom,
+        "take_profit_rate": tp_rate,
+        "stop_loss_rate": sl_rate,
         "total_fees_inr": total_fees,
         "fees_pct_of_capital": total_fees / config.initial_capital,
     }
 
     notes = [
         "Stage-1 parametric BSM backtest priced from spot, GSEC_10Y_YIELD, and India VIX (or RV-scaled VIX for BANKNIFTY).",
-        "Signals use information at t close; trades enter at t+1 close and mark-to-market daily.",
-        "Charges include NSE F&O STT, exchange txn, SEBI fee, stamp duty, GST, brokerage, and 50 bps half-spread slippage.",
+        "Signals use information at t close; trades enter at t+1 close, mark-to-market daily, and honor 50% credit TP / 2x credit SL exits.",
+        "Pure strategy metrics isolate options alpha with 0% idle cash return; collateral_cagr reflects pledging free capital in 5.5% LiquidBees/T-Bills.",
     ]
     return OptionsBacktestResult(config=config, stats=stats, equity=equity_df, trades=trades_df, notes=notes)
 
@@ -487,7 +609,7 @@ def compare_strategies(
     start: date = date(2018, 1, 1),
     end: date = date(2026, 12, 16),
     hold_days: int = 5,
-    dte_days: int = 14,
+    dte_days: int = 21,
     risk_budget_pct: float = 0.15,
     costs: IndiaOptionsCosts | None = None,
 ) -> dict[str, dict[str, float]]:

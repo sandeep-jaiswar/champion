@@ -26,6 +26,7 @@ async function resolveModelsDir(): Promise<string> {
 function parseEquityCsv(csvText: string): Array<{
   trade_date: string;
   strategy: number;
+  strategy_collateral: number;
   spot_benchmark: number;
   net_delta: number;
   net_theta: number;
@@ -37,6 +38,7 @@ function parseEquityCsv(csvText: string): Array<{
   const idx = (name: string) => headers.indexOf(name);
   const iDate = idx("trade_date");
   const iStrat = idx("strategy");
+  const iCollat = idx("strategy_collateral");
   const iBench = idx("spot_benchmark");
   const iDelta = idx("net_delta");
   const iTheta = idx("net_theta");
@@ -45,6 +47,7 @@ function parseEquityCsv(csvText: string): Array<{
   const rows: Array<{
     trade_date: string;
     strategy: number;
+    strategy_collateral: number;
     spot_benchmark: number;
     net_delta: number;
     net_theta: number;
@@ -54,9 +57,11 @@ function parseEquityCsv(csvText: string): Array<{
   for (let i = 1; i < lines.length; i++) {
     const parts = lines[i].split(",");
     if (parts.length < headers.length) continue;
+    const stratVal = Number(parts[iStrat] || 0);
     rows.push({
       trade_date: parts[iDate] || "",
-      strategy: Number(parts[iStrat] || 0),
+      strategy: stratVal,
+      strategy_collateral: iCollat >= 0 ? Number(parts[iCollat] || stratVal) : stratVal,
       spot_benchmark: Number(parts[iBench] || 0),
       net_delta: Number(parts[iDelta] || 0),
       net_theta: Number(parts[iTheta] || 0),

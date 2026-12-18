@@ -61,11 +61,15 @@ interface LatestCall {
 
 interface StrategyComparisonStats {
   cagr: number;
+  collateral_cagr?: number;
   sharpe: number;
+  collateral_sharpe?: number;
   sortino: number;
   max_drawdown: number;
   win_rate: number;
   profit_factor: number;
+  take_profit_rate?: number;
+  stop_loss_rate?: number;
   n_trades: number;
   excess_cagr: number;
 }
@@ -82,8 +86,10 @@ interface OptionsResponse {
     walk_forward_stats: {
       total_return: number;
       cagr: number;
+      collateral_cagr?: number;
       volatility: number;
       sharpe: number;
+      collateral_sharpe?: number;
       sortino: number;
       max_drawdown: number;
       calmar: number;
@@ -94,6 +100,8 @@ interface OptionsResponse {
       n_trades: number;
       win_rate: number;
       profit_factor: number;
+      take_profit_rate?: number;
+      stop_loss_rate?: number;
       total_fees_inr: number;
     };
     top_features: Array<{
@@ -107,6 +115,7 @@ interface OptionsResponse {
       signal_date: string;
       entry_date: string;
       exit_date: string;
+      exit_reason?: string;
       strategy: string;
       spot_entry: number;
       spot_exit: number;
@@ -128,6 +137,7 @@ interface OptionsResponse {
   equityCurve: Array<{
     trade_date: string;
     strategy: number;
+    strategy_collateral?: number;
     spot_benchmark: number;
     net_delta: number;
     net_theta: number;
@@ -409,21 +419,21 @@ export default function OptionsAnalyticsPage() {
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="bg-surface-container rounded p-2">
-                      <div className="font-label-micro text-on-surface-variant">NET CAGR</div>
+                      <div className="font-label-micro text-on-surface-variant">PURE / COLLAT CAGR</div>
                       <div className={`font-mono text-sm font-semibold ${wf.cagr >= 0 ? "text-tertiary" : "text-error"}`}>
-                        {formatPct(wf.cagr * 100)}
+                        {formatPct(wf.cagr * 100)} / {formatPct((wf.collateral_cagr ?? wf.cagr) * 100)}
                       </div>
                       <div className="font-label-micro text-on-surface-variant">
                         SPOT {formatPct(wf.benchmark_cagr * 100)}
                       </div>
                     </div>
                     <div className="bg-surface-container rounded p-2">
-                      <div className="font-label-micro text-on-surface-variant">SHARPE / SORTINO</div>
+                      <div className="font-label-micro text-on-surface-variant">SHARPE / COLLAT SH</div>
                       <div className="font-mono text-sm font-semibold">
-                        {wf.sharpe.toFixed(2)} / {wf.sortino.toFixed(2)}
+                        {wf.sharpe.toFixed(2)} / {(wf.collateral_sharpe ?? wf.sharpe).toFixed(2)}
                       </div>
                       <div className="font-label-micro text-on-surface-variant">
-                        WIN {formatPct(wf.win_rate * 100)}
+                        WIN {formatPct(wf.win_rate * 100)} · TP {formatPct((wf.take_profit_rate ?? 0) * 100)}
                       </div>
                     </div>
                     <div className="bg-surface-container rounded p-2">
@@ -493,9 +503,9 @@ export default function OptionsAnalyticsPage() {
                       <thead>
                         <tr className="border-b border-outline-variant/40 text-on-surface-variant font-label-micro">
                           <th className="text-left py-1.5 px-2">STRATEGY</th>
-                          <th className="text-right py-1.5 px-2">CAGR</th>
+                          <th className="text-right py-1.5 px-2">PURE CAGR</th>
+                          <th className="text-right py-1.5 px-2">COLLAT+5.5%</th>
                           <th className="text-right py-1.5 px-2">SHARPE</th>
-                          <th className="text-right py-1.5 px-2">SORTINO</th>
                           <th className="text-right py-1.5 px-2">MAX DD</th>
                           <th className="text-right py-1.5 px-2">WIN %</th>
                           <th className="text-right py-1.5 px-2">PF</th>
@@ -514,8 +524,10 @@ export default function OptionsAnalyticsPage() {
                             <td className={`py-1.5 px-2 text-right font-mono ${st.cagr >= 0 ? "text-tertiary" : "text-error"}`}>
                               {formatPct(st.cagr * 100)}
                             </td>
+                            <td className={`py-1.5 px-2 text-right font-mono ${(st.collateral_cagr ?? st.cagr) >= 0 ? "text-tertiary" : "text-error"}`}>
+                              {formatPct((st.collateral_cagr ?? st.cagr) * 100)}
+                            </td>
                             <td className="py-1.5 px-2 text-right font-mono">{st.sharpe.toFixed(2)}</td>
-                            <td className="py-1.5 px-2 text-right font-mono">{st.sortino.toFixed(2)}</td>
                             <td className="py-1.5 px-2 text-right font-mono text-error">{formatPct(st.max_drawdown * 100)}</td>
                             <td className="py-1.5 px-2 text-right font-mono">{formatPct(st.win_rate * 100)}</td>
                             <td className="py-1.5 px-2 text-right font-mono">{st.profit_factor.toFixed(2)}</td>
@@ -567,6 +579,7 @@ export default function OptionsAnalyticsPage() {
                     <tr className="border-b border-outline-variant/40 text-on-surface-variant font-label-micro">
                       <th className="text-left py-1.5 px-2">ENTRY</th>
                       <th className="text-left py-1.5 px-2">EXIT</th>
+                      <th className="text-left py-1.5 px-2">REASON</th>
                       <th className="text-left py-1.5 px-2">STRATEGY</th>
                       <th className="text-left py-1.5 px-2">STRIKES</th>
                       <th className="text-right py-1.5 px-2">SPOT IN/OUT</th>
@@ -580,6 +593,7 @@ export default function OptionsAnalyticsPage() {
                       <tr key={`${t.entry_date}-${idx}`} className="border-b border-outline-variant/20">
                         <td className="py-1.5 px-2 font-mono">{t.entry_date}</td>
                         <td className="py-1.5 px-2 font-mono">{t.exit_date}</td>
+                        <td className="py-1.5 px-2 font-label-micro text-on-surface-variant">{t.exit_reason || "HOLD_EXPIRY"}</td>
                         <td className="py-1.5 px-2 font-semibold">{t.strategy}</td>
                         <td className="py-1.5 px-2 font-mono text-on-surface-variant">{t.strikes}</td>
                         <td className="py-1.5 px-2 text-right font-mono">

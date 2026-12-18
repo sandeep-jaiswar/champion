@@ -38,8 +38,14 @@ from champion.options.pricing import (
     portfolio_greeks,
 )
 
-# Tradeable classes predicted by the meta-classifier (NO_TRADE emitted when confidence/edge is low)
-ACTIVE_STRATEGIES = (
+# Positive-VRP / upward-drift-aligned defined-risk income structures as default strategic menu;
+# full menu (including bear call spreads, debit spreads & straddles) remains selectable via config.
+CREDIT_VRP_STRATEGIES = (
+    "BULL_PUT_SPREAD",
+    "IRON_CONDOR",
+)
+
+ALL_ACTIVE_STRATEGIES = (
     "BULL_CALL_SPREAD",
     "BULL_PUT_SPREAD",
     "BEAR_PUT_SPREAD",
@@ -54,13 +60,19 @@ class OptionsMLConfig:
     """Hyperparameters and walk-forward protocol for ``OptionsStrategyModel``."""
 
     hold_days: int = 5
-    dte_days: int = 14
+    dte_days: int = 21
     min_train_days: int = 252
     rolling_train_days: int = 756
     refit_every_days: int = 63  # quarterly refit
-    min_confidence: float = 0.22
-    min_expected_rom: float = 0.001  # 10 bps minimum predicted net ROM to enter a trade
-    min_edge_rom: float = 0.002  # 20 bps minimum net ROM to label an active winner
+    min_confidence: float = 0.24
+    min_expected_rom: float = 0.0020
+    min_edge_rom: float = 0.0025  # 25 bps minimum net ROM to label an active winner
+    min_predicted_vrp: float = 0.0  # require non-negative IV - pred_RV to sell options premium
+    vix_spike_gate: float = 0.025  # abstain on 5-day VIX surges >= +2.5 vol points
+    take_profit_credit_pct: float | None = 0.50
+    stop_loss_credit_mult: float | None = 2.0
+    vol_target_annual: float | None = 0.16
+    active_strategies: tuple[str, ...] = CREDIT_VRP_STRATEGIES
     hgb_max_iter: int = 120
     hgb_max_depth: int = 3
     hgb_learning_rate: float = 0.04
@@ -74,8 +86,8 @@ class OptionsMLConfig:
 def _label_best_strategies(
     payoffs: pd.DataFrame,
     *,
-    strategies: tuple[str, ...] = ACTIVE_STRATEGIES,
-    min_edge_rom: float = 0.002,
+    strategies: tuple[str, ...],
+    min_edge_rom: float = 0.0025,
 ) -> pd.Series:
     """Label each row by highest risk-adjusted (z-scored) strategy ROM above ``min_edge_rom``."""
     rom_cols = [f"rom_{s}" for s in strategies]
@@ -199,7 +211,7 @@ class OptionsStrategyModel:
         self.classes_ = [str(c) for c in self.cls_hgb.classes_]
 
         self.rom_models = {}
-        for strat in ACTIVE_STRATEGIES:
+        for strat in self.config.active_strategies:
             col = f"rom_{strat}"
             if col not in clean.columns:
                 continue
@@ -230,6 +242,7 @@ class OptionsStrategyModel:
         X = self._extract_X(df)
         pred_log_rv = 0.60 * self.rv_hgb.predict(X) + 0.40 * self.rv_ridge.predict(X)
         pred_rv = np.exp(np.clip(pred_log_rv, math.log(0.03), math.log(1.50)))
+        pred_vrp = df["iv_proxy"].to_numpy(dtype=np.float64) - pred_rv
         q10 = self.q10_hgb.predict(X)
         q90 = self.q90_hgb.predict(X)
 
@@ -246,6 +259,12 @@ class OptionsStrategyModel:
             strat: pipe.predict(X) for strat, pipe in self.rom_models.items()
         }
 
+        vix_chg_5d = (
+            df["vix_chg_5d"].to_numpy(dtype=np.float64)
+            if "vix_chg_5d" in df.columns
+            else np.zeros(len(df), dtype=np.float64)
+        )
+
         rec_strats: list[str] = []
         rec_confs: list[float] = []
         for row_idx, row_p in enumerate(probs):
@@ -253,11 +272,24 @@ class OptionsStrategyModel:
                 rec_strats.append("NO_TRADE")
                 rec_confs.append(1.0)
                 continue
+            vix_jump = float(vix_chg_5d[row_idx]) if np.isfinite(vix_chg_5d[row_idx]) else 0.0
+            vrp_val = float(pred_vrp[row_idx]) if np.isfinite(pred_vrp[row_idx]) else 0.0
+            if vix_jump >= self.config.vix_spike_gate or vrp_val < self.config.min_predicted_vrp:
+                rec_strats.append("NO_TRADE")
+                rec_confs.append(
+                    float(row_p[self.classes_.index("NO_TRADE")]) if "NO_TRADE" in self.classes_ else 0.75
+                )
+                continue
             if expected_rom:
-                best_name = max(expected_rom, key=lambda s: float(expected_rom[s][row_idx]))
+                # Score blends expected ROM with meta-classifier confidence
+                best_name = max(
+                    expected_rom,
+                    key=lambda s: float(expected_rom[s][row_idx])
+                    + 0.02 * (float(row_p[self.classes_.index(s)]) if s in self.classes_ else 0.0),
+                )
                 best_edge = float(expected_rom[best_name][row_idx])
                 best_p = float(row_p[self.classes_.index(best_name)]) if best_name in self.classes_ else 0.0
-                if best_edge < self.config.min_expected_rom or best_p < self.config.min_confidence * 0.65:
+                if best_edge < self.config.min_expected_rom:
                     rec_strats.append("NO_TRADE")
                     rec_confs.append(float(row_p[self.classes_.index("NO_TRADE")]) if "NO_TRADE" in self.classes_ else max(0.0, 1.0 - best_p))
                 else:
@@ -330,8 +362,16 @@ def prepare_labeled_options_panel(
         hold_days=cfg.hold_days,
         dte_days=cfg.dte_days,
         costs=costs,
+        strategies=cfg.active_strategies,
+        take_profit_credit_pct=cfg.take_profit_credit_pct,
+        stop_loss_credit_mult=cfg.stop_loss_credit_mult,
+        vol_target_annual=cfg.vol_target_annual,
     )
-    payoffs["best_strategy"] = _label_best_strategies(payoffs, min_edge_rom=cfg.min_edge_rom)
+    payoffs["best_strategy"] = _label_best_strategies(
+        payoffs,
+        strategies=cfg.active_strategies,
+        min_edge_rom=cfg.min_edge_rom,
+    )
     merged = work.merge(
         payoffs.drop(columns=["signal_idx", "entry_date", "exit_date"]),
         on="trade_date",
@@ -459,6 +499,9 @@ def train_and_evaluate_options_split(
         end=oos_end,
         hold_days=cfg.hold_days,
         dte_days=cfg.dte_days,
+        take_profit_credit_pct=cfg.take_profit_credit_pct,
+        stop_loss_credit_mult=cfg.stop_loss_credit_mult,
+        vol_target_annual=cfg.vol_target_annual,
     )
     ml_res = run_options_backtest(oos_df, ml_cfg, signals=signals, costs=costs)
 
@@ -471,6 +514,9 @@ def train_and_evaluate_options_split(
             end=oos_end,
             hold_days=cfg.hold_days,
             dte_days=cfg.dte_days,
+            take_profit_credit_pct=cfg.take_profit_credit_pct,
+            stop_loss_credit_mult=cfg.stop_loss_credit_mult,
+            vol_target_annual=cfg.vol_target_annual,
         )
         comparison[strat] = run_options_backtest(oos_df, s_cfg, costs=costs).stats
 
@@ -639,7 +685,20 @@ def save_options_artifacts(
                 k: {
                     m: float(v)
                     for m, v in st.items()
-                    if m in ("cagr", "sharpe", "sortino", "max_drawdown", "win_rate", "profit_factor", "n_trades", "excess_cagr")
+                    if m in (
+                        "cagr",
+                        "collateral_cagr",
+                        "sharpe",
+                        "collateral_sharpe",
+                        "sortino",
+                        "max_drawdown",
+                        "win_rate",
+                        "profit_factor",
+                        "take_profit_rate",
+                        "stop_loss_rate",
+                        "n_trades",
+                        "excess_cagr",
+                    )
                 }
                 for k, st in split_report["comparison"].items()
             },

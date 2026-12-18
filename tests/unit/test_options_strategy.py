@@ -11,6 +11,7 @@ import pandas as pd
 from champion.api.routers.options import router as options_router
 from champion.options.backtest import (
     OptionsBacktestConfig,
+    _check_early_exit,
     compare_strategies,
     run_options_backtest,
 )
@@ -151,6 +152,13 @@ def test_backtest_no_trade_and_cost_drag() -> None:
 
     comp = compare_strategies(panel, symbol="NIFTY", start=start, end=end)
     assert "IRON_CONDOR" in comp and "LONG_STRADDLE" in comp
+    assert net.stats["collateral_cagr"] > net.stats["cagr"]
+    assert _check_early_exit(
+        entry_mtm=-1000.0, pos_mtm=-400.0, take_profit_credit_pct=0.5, stop_loss_credit_mult=2.0
+    ) == "TAKE_PROFIT"
+    assert _check_early_exit(
+        entry_mtm=-1000.0, pos_mtm=-3100.0, take_profit_credit_pct=0.5, stop_loss_credit_mult=2.0
+    ) == "STOP_LOSS"
 
 
 def test_walk_forward_oos_split_and_artifacts(tmp_path) -> None:

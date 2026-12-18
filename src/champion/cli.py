@@ -508,7 +508,7 @@ def options_backtest(
     start: str = typer.Option("2018-01-01", help="Backtest start date (YYYY-MM-DD)"),
     end: str | None = typer.Option(None, help="Backtest end date (default: latest lake date)"),
     hold_days: int = typer.Option(5, help="Holding period in trading days (e.g. 5 = weekly)"),
-    dte_days: int = typer.Option(14, help="Contract DTE in calendar days at entry"),
+    dte_days: int = typer.Option(21, help="Contract DTE in calendar days at entry"),
     data_dir: str = typer.Option("data/lake", help="Local data lake directory"),
     no_breadth: bool = typer.Option(False, help="Skip delivery breadth scan for faster load"),
 ):
@@ -541,14 +541,14 @@ def options_backtest(
             dte_days=dte_days,
         )
         table = Table(title=f"Options Strategy Comparison: {symbol.upper()} ({start_dt} to {end_dt})")
-        for col in ("Strategy", "CAGR", "Sharpe", "Sortino", "Max DD", "Win Rate", "Profit Factor", "Trades"):
+        for col in ("Strategy", "CAGR", "Collat+5.5%", "Sharpe", "Max DD", "Win Rate", "PF", "Trades"):
             table.add_column(col, justify="left" if col == "Strategy" else "right")
         for s_name, st in results.items():
             table.add_row(
                 s_name,
                 pct(st["cagr"]),
+                pct(st["collateral_cagr"]),
                 f"{st['sharpe']:.2f}",
-                f"{st['sortino']:.2f}",
                 pct(st["max_drawdown"]),
                 pct(st["win_rate"]),
                 f"{st['profit_factor']:.2f}",
@@ -580,7 +580,10 @@ def options_train(
     end: str | None = typer.Option(None, help="Panel end date (default: latest lake date)"),
     train_end: str = typer.Option("2021-12-31", help="Cutoff date for strict OOS split"),
     hold_days: int = typer.Option(5, help="Option holding horizon in trading days"),
-    dte_days: int = typer.Option(14, help="Contract DTE in calendar days at entry"),
+    dte_days: int = typer.Option(21, help="Contract DTE in calendar days at entry"),
+    include_debit: bool = typer.Option(
+        False, help="Include debit spreads & long straddles in meta-model menu"
+    ),
     data_dir: str = typer.Option("data/lake", help="Local data lake directory"),
     out_dir: str = typer.Option("data/models", help="Output directory for model artifacts"),
     no_mlflow: bool = typer.Option(False, help="Skip MLflow experiment logging"),
@@ -592,6 +595,8 @@ def options_train(
     from champion.options.backtest import OptionsBacktestConfig, run_options_backtest
     from champion.options.data import load_options_market_panel
     from champion.options.model import (
+        ALL_ACTIVE_STRATEGIES,
+        CREDIT_VRP_STRATEGIES,
         OptionsMLConfig,
         generate_latest_strategic_calls,
         prepare_labeled_options_panel,
@@ -614,7 +619,11 @@ def options_train(
         panel = panel[panel["trade_date"] <= end_dt].reset_index(drop=True)
     end_dt = panel["trade_date"].max()
 
-    ml_cfg = OptionsMLConfig(hold_days=hold_days, dte_days=dte_days)
+    ml_cfg = OptionsMLConfig(
+        hold_days=hold_days,
+        dte_days=dte_days,
+        active_strategies=ALL_ACTIVE_STRATEGIES if include_debit else CREDIT_VRP_STRATEGIES,
+    )
     typer.echo(f"Preparing payoff labels & running strict OOS options split for {symbol.upper()} (train <= {train_end_dt})...")
     labeled_panel = prepare_labeled_options_panel(panel, symbol=symbol, config=ml_cfg)
     split_report = train_and_evaluate_options_split(
@@ -625,14 +634,14 @@ def options_train(
     oos_tbl = Table(
         title=f"OOS Options Comparison: {symbol.upper()} ({split_report['oos_dates'][0]} to {split_report['oos_dates'][1]})"
     )
-    for col in ("Strategy", "CAGR", "Sharpe", "Sortino", "Max DD", "Win Rate", "Profit Factor"):
+    for col in ("Strategy", "CAGR", "Collat+5.5%", "Sharpe", "Max DD", "Win Rate", "PF"):
         oos_tbl.add_column(col, justify="left" if col == "Strategy" else "right")
     for s_name, st in split_report["comparison"].items():
         oos_tbl.add_row(
             s_name,
             pct(st["cagr"]),
+            pct(st["collateral_cagr"]),
             f"{st['sharpe']:.2f}",
-            f"{st['sortino']:.2f}",
             pct(st["max_drawdown"]),
             pct(st["win_rate"]),
             f"{st['profit_factor']:.2f}",
@@ -744,6 +753,31 @@ def options_call(
             f"{leg['vega']:+.2f}",
         )
     Console().print(tbl)
+
+
+@options_app.command("backfill-fo")
+def options_backfill_fo(
+    start: str = typer.Option("2022-01-01", help="Start date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="End date (default: today)"),
+    datasets: str = typer.Option(
+        "participant_oi,mwpl,daily_volatility,bhav_copy_fo_legacy",
+        help="Comma-separated financeindia F&O datasets to backfill into bronze",
+    ),
+    data_dir: str = typer.Option("data/lake", help="Lake directory"),
+):
+    """Backfill F&O participant OI, MWPL, daily volatility, and F&O bhavcopy via financeindia."""
+    from champion.providers.financeindia_provider import FinanceIndiaProvider
+
+    start_dt = validate_date_format(start)
+    end_dt = validate_date_format(end) if end else date.today()
+    provider = FinanceIndiaProvider(base_dir=Path(data_dir))
+    for ds_name in [d.strip() for d in datasets.split(",") if d.strip()]:
+        typer.echo(f"Backfilling {ds_name} ({start_dt} to {end_dt})...")
+        summary = provider.backfill(ds_name, start_dt, end_dt)
+        typer.echo(
+            f"  {ds_name}: written={summary.written}, exists={summary.exists}, "
+            f"no_data={summary.no_data}, failed={len(summary.failed)}"
+        )
 
 
 # Rich console for better output
