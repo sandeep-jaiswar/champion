@@ -3,7 +3,10 @@
 from champion.cli import app
 from typer.testing import CliRunner
 
-runner = CliRunner()
+# Typer forces ANSI colour when GITHUB_ACTIONS/FORCE_COLOR is set, which splits
+# option names such as "--index" into styled fragments. Pin plain output so the
+# assertions behave the same locally and in CI.
+runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
 
 
 class TestCLIStructure:
