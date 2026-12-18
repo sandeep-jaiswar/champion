@@ -55,6 +55,12 @@ const NAV_ITEMS = [
     match: (p: string) => p.startsWith("/screener"),
   },
   {
+    href: "/options",
+    label: "OPTIONS",
+    icon: "analytics",
+    match: (p: string) => p.startsWith("/options"),
+  },
+  {
     href: "/activity",
     label: "DEALS & CA",
     icon: "receipt_long",

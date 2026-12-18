@@ -141,6 +141,8 @@ def add_cache_middleware(app) -> None:
             port=settings.redis_port,
             db=settings.redis_db,
             decode_responses=True,
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
         )
 
         # Test connection
@@ -151,6 +153,6 @@ def add_cache_middleware(app) -> None:
             redis_client=redis_client,
             cache_ttl=settings.cache_ttl,
         )
-    except redis.exceptions.ConnectionError:
+    except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError):
         # If Redis is not available, skip caching
         print("Warning: Redis not available, caching disabled")
