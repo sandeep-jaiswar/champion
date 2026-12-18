@@ -186,6 +186,66 @@ def etl_research_data(
         raise typer.Exit(1) from e
 
 
+@etl_app.command("financeindia")
+def etl_financeindia(
+    dataset: str = typer.Argument(None, help="Dataset name (omit with --list to see all)"),
+    start: str = typer.Option(None, "--start", help="Start date (YYYY-MM-DD or YYYYMMDD)"),
+    end: str = typer.Option(None, "--end", help="End date (defaults to --start)"),
+    raw_only: bool = typer.Option(
+        False, "--raw-only", help="Store only the raw exchange file (one request per date)"
+    ),
+    list_datasets: bool = typer.Option(False, "--list", help="List available datasets"),
+):
+    """Land NSE/BSE research datasets from financeindia into the bronze layer.
+
+    Raw files are stored byte-for-byte and never rewritten; re-running is safe.
+
+    [bold]Example:[/bold]
+        champion etl financeindia --list
+        champion etl financeindia delivery_bhavcopy --start 2026-07-01 --end 2026-07-31
+        champion etl financeindia fo_lot_sizes
+    """
+    from champion.providers import DATASETS, FinanceIndiaProvider, FinanceIndiaUnavailableError
+
+    if list_datasets or dataset is None:
+        for ds in DATASETS.values():
+            typer.echo(f"{ds.name:28} [{ds.kind}] {ds.description}")
+        return
+    if dataset not in DATASETS:
+        typer.secho(f"Unknown dataset {dataset!r}. Use --list.", fg=typer.colors.RED)
+        raise typer.Exit(1)
+
+    kind = DATASETS[dataset].kind
+    provider = FinanceIndiaProvider()
+    try:
+        if kind == "snapshot":
+            result = provider.fetch(dataset, with_parsed=not raw_only)
+            typer.echo(f"{dataset}: {result.status} ({result.partition})")
+            return
+        if start is None:
+            typer.secho("--start is required for this dataset", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        start_d = validate_date_format(start)
+        end_d = validate_date_format(end) if end else start_d
+        if kind == "range":
+            result = provider.fetch_range(dataset, start_d, end_d, with_parsed=not raw_only)
+            typer.echo(f"{dataset}: {result.status} ({result.partition})")
+            return
+        summary = provider.backfill(dataset, start_d, end_d, with_parsed=not raw_only)
+    except FinanceIndiaUnavailableError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(1) from e
+    typer.echo(
+        f"{dataset}: written={summary.written} exists={summary.exists} "
+        f"no_data={summary.no_data} skipped={summary.skipped_out_of_window} "
+        f"failed={len(summary.failed)}"
+    )
+    for day, err in summary.failed:
+        typer.secho(f"  {day}: {err}", fg=typer.colors.RED)
+    if not summary.ok:
+        raise typer.Exit(1)
+
+
 @etl_app.command("index")
 def etl_index(
     index_name: str = typer.Option(
