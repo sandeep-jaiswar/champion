@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 from dotenv import load_dotenv
 from rich.console import Console
+from rich.table import Table
 
 from champion.config import config
 from champion.utils.logger import configure_logging, get_logger
@@ -113,6 +114,232 @@ def research_note(
     typer.echo(f"Wrote {out / (stem + '.md')}")
 
 
+@research_app.command("screen")
+def research_screen(
+    style: str = typer.Option("blend", help="blend | quality | value | momentum | fundamental"),
+    sector: str | None = typer.Option(
+        None, help="NSE industry label, e.g. 'Information Technology'"
+    ),
+    min_market_cap_cr: float | None = typer.Option(None, help="Minimum market cap, INR crore"),
+    max_pe: float | None = typer.Option(None, help="Maximum trailing P/E"),
+    min_roe: float | None = typer.Option(None, help="Minimum trailing ROE, percent"),
+    min_revenue_yoy: float | None = typer.Option(
+        None, help="Minimum YoY revenue growth, e.g. 0.15"
+    ),
+    above_sma_200: bool = typer.Option(
+        False, help="Only stocks trading above their 200-day average"
+    ),
+    include_suspect_prices: bool = typer.Option(False, help="Keep names with a >50% one-day move"),
+    limit: int = typer.Option(20, help="Rows to show"),
+):
+    """Rank the liquid equity universe by factor scores (read-only; not investment advice).
+
+    [bold]Examples:[/bold]
+        champion research screen --style fundamental --min-market-cap-cr 5000 --max-pe 25
+        champion research screen --style momentum --above-sma-200
+    """
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+    from champion.research.repositories.clickhouse import ClickHouseResearchRepository
+
+    s = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=s.clickhouse_host,
+        port=s.clickhouse_port,
+        username=s.clickhouse_user,
+        password=s.clickhouse_password,
+        database=s.clickhouse_database,
+        settings={"readonly": 1},
+    )
+    filters = {
+        k: v
+        for k, v in {
+            "sector": sector,
+            "min_market_cap_cr": min_market_cap_cr,
+            "max_pe": max_pe,
+            "min_roe": min_roe,
+            "min_revenue_yoy": min_revenue_yoy,
+            "above_sma_200": above_sma_200 or None,
+            "include_suspect_prices": include_suspect_prices or None,
+        }.items()
+        if v is not None
+    }
+    try:
+        env = ClickHouseResearchRepository(client, database=s.clickhouse_database).screen_stocks(
+            style, filters, limit=limit
+        )
+    except ValueError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(1) from e
+    table = Table(
+        title=f"Screen: {style}  (as of {env.meta.data_as_of}; scores are percentile ranks)"
+    )
+    for col in (
+        "Symbol",
+        "Sector",
+        "MCap cr",
+        "P/E",
+        "ROE %",
+        "Rev YoY %",
+        "6m %",
+        "Q",
+        "V",
+        "M",
+        "Score",
+    ):
+        table.add_column(
+            col, justify="left" if col in ("Symbol", "Sector") else "right", no_wrap=True
+        )
+
+    def num(v, nd=1, scale=1.0):
+        return "-" if v is None else f"{v * scale:,.{nd}f}"
+
+    for r in env.data:
+        table.add_row(
+            r["symbol"],
+            (r["sector"] or "-")[:14],
+            num(r["market_cap_cr"], 0),
+            num(r["pe_ttm"]),
+            num(r["roe_ttm"]),
+            num(r["revenue_yoy"], 0, 100),
+            num(r["ret_6m"], 0, 100),
+            num(r["quality_score"], 0),
+            num(r["value_score"], 0),
+            num(r["momentum_score"], 0),
+            num(r["rank_score"], 0),
+        )
+    Console().print(table)
+    for w in env.warnings:
+        typer.echo(f"note: {w.message}")
+
+
+@research_app.command("backtest")
+def research_backtest(
+    style: str = typer.Option("blend", help="blend | quality | value | momentum"),
+    top_n: int = typer.Option(20, help="Number of stocks held, equal-weighted"),
+    start: str = typer.Option("2017-01-01", help="First rebalance date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="Last date (default: latest price date)"),
+    every_months: int = typer.Option(1, help="Rebalance every N months (1, 2, 3, 6, 12)"),
+    capital: float = typer.Option(10_000_000.0, help="Starting capital, INR"),
+    above_sma_200: bool = typer.Option(False, help="Only buy names above their 200-day average"),
+    tracking_uri: str | None = typer.Option(
+        None, help="MLflow URI (default: local server if up, else ./mlruns)"
+    ),
+    no_mlflow: bool = typer.Option(False, help="Do not record the run in MLflow"),
+    no_cache: bool = typer.Option(False, help="Rebuild historical factor snapshots"),
+):
+    """Backtest a factor screen point-in-time and record it in MLflow.
+
+    Signals use only information available on each month-end; orders fill the next
+    trading day; Indian delivery costs are charged. Not investment advice.
+
+    [bold]Example:[/bold]
+        champion research backtest --style blend --top-n 20 --start 2018-01-01
+    """
+    import clickhouse_connect
+
+    from champion.api.config import get_api_settings
+    from champion.backtest import panel
+    from champion.backtest.costs import IndiaDeliveryCosts
+    from champion.backtest.engine import StrategyConfig, run_backtest
+    from champion.backtest.tracking import log_backtest
+
+    s = get_api_settings()
+    client = clickhouse_connect.get_client(
+        host=s.clickhouse_host,
+        port=s.clickhouse_port,
+        username=s.clickhouse_user,
+        password=s.clickhouse_password,
+        database=s.clickhouse_database,
+        settings={"readonly": 1},
+    )
+    last_price = client.query("SELECT max(TradDt) FROM normalized_equity_ohlc").result_rows[0][0]
+    cfg = StrategyConfig(
+        style=style,
+        top_n=top_n,
+        start=validate_date_format(start),
+        end=validate_date_format(end) if end else last_price,
+        every_months=every_months,
+        initial_capital=capital,
+        above_sma_200=above_sma_200,
+    )
+    try:
+        cfg.validate()
+    except ValueError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(1) from e
+    typer.echo("Building point-in-time factor history (cached after the first run)...")
+    history, prices = panel.build_factor_history(
+        client, cfg.start, cfg.end, every_months, use_cache=not no_cache
+    )
+    costs = IndiaDeliveryCosts()
+    result = run_backtest(history, prices.adjusted_wide, cfg, costs)
+    st = result.stats
+    table = Table(
+        title=f"{style} top-{top_n}, {cfg.start} to {cfg.end}, rebalance every {every_months}m"
+    )
+    for col in ("", "Strategy (net)", "Strategy (gross)", "Universe EW"):
+        table.add_column(col, justify="right")
+    pct = lambda v: f"{v * 100:,.1f}%"  # noqa: E731
+    table.add_row("CAGR", pct(st["cagr"]), pct(st["gross_cagr"]), pct(st["benchmark_cagr"]))
+    table.add_row(
+        "Total return",
+        pct(st["total_return"]),
+        pct(st["gross_total_return"]),
+        pct(st["benchmark_total_return"]),
+    )
+    table.add_row(
+        "Sharpe",
+        f"{st['sharpe']:.2f}",
+        f"{st['gross_sharpe']:.2f}",
+        f"{st['benchmark_sharpe']:.2f}",
+    )
+    table.add_row(
+        "Max drawdown",
+        pct(st["max_drawdown"]),
+        pct(st["gross_max_drawdown"]),
+        pct(st["benchmark_max_drawdown"]),
+    )
+    Console().print(table)
+    typer.echo(
+        f"excess CAGR {pct(st['excess_cagr'])} | cost drag {pct(st['cost_drag_cagr'])}/yr | "
+        f"months beating universe {pct(st['monthly_hit_rate'])} | turnover/rebalance {pct(st['avg_turnover'])} | "
+        f"avg eligible names {st['avg_eligible']:.0f}"
+    )
+    if "beats_random_share" in st:
+        typer.echo(
+            f"vs random {top_n}-stock portfolios from the same names: strategy CAGR "
+            f"{pct(st['strategy_cagr_same_arithmetic'])} (gross) vs random median {pct(st['random_median_cagr'])} "
+            f"(5-95%: {pct(st['random_p05_cagr'])} to {pct(st['random_p95_cagr'])}); "
+            f"beats {pct(st['beats_random_share'])} of random portfolios"
+        )
+    yearly = Table(title="Calendar-year returns")
+    for col in ("Year", "Strategy", "Universe EW", "Diff"):
+        yearly.add_column(col, justify="right")
+    for year, row in result.yearly.iterrows():
+        yearly.add_row(
+            str(year),
+            pct(row["strategy"]),
+            pct(row["benchmark"]),
+            pct(row["strategy"] - row["benchmark"]),
+        )
+    Console().print(yearly)
+    for note in result.notes:
+        typer.echo(f"note: {note}")
+    if not no_mlflow:
+        run_id, uri = log_backtest(
+            result,
+            costs=costs,
+            data_through=str(prices.trade_dates[-1]),
+            code_version=panel.code_version(),
+            adjustments_applied=prices.adjustments_applied,
+            adjustments_rejected=prices.adjustments_rejected,
+            tracking_uri=tracking_uri,
+        )
+        typer.echo(f"MLflow run {run_id} recorded at {uri}")
+
+
 # Rich console for better output
 console = Console()
 logger = get_logger(__name__)
@@ -190,6 +417,40 @@ def etl_research_data(
             typer.echo(f"Features: {features_indicators_flow()}")
     except Exception as e:
         typer.secho(f"Research data ETL failed: {e}", fg=typer.colors.RED)
+        raise typer.Exit(1) from e
+
+
+@etl_app.command("financeindia-load")
+def etl_financeindia_load(
+    since: str = typer.Option(
+        None, "--since", help="First trading day to load (YYYY-MM-DD); default 400 days back"
+    ),
+    max_profiles: int = typer.Option(
+        300, "--max-profiles", help="Max sector lookups this run (one request each)"
+    ),
+    skip: list[str] = typer.Option([], "--skip", help="Table to skip (repeatable)"),
+):
+    """Load financeindia data (delivery %, index valuation, surveillance, FII/DII, sectors) into ClickHouse.
+
+    Skips every date and symbol already stored, so re-running inserts nothing new.
+
+    [bold]Example:[/bold]
+        champion etl financeindia-load --since 2025-01-01
+    """
+    from datetime import date as _date
+
+    from champion.orchestration.flows.financeindia_flow import financeindia_silver_flow
+
+    try:
+        result = financeindia_silver_flow(
+            since=_date.fromisoformat(since) if since else None,
+            max_profiles=max_profiles,
+            skip=tuple(skip),
+        )
+        for table, summary in result.items():
+            typer.echo(f"{table}: {summary}")
+    except Exception as e:
+        typer.secho(f"financeindia load failed: {e}", fg=typer.colors.RED)
         raise typer.Exit(1) from e
 
 

@@ -25,6 +25,7 @@ from champion.research.contracts import (
     ResearchMeta,
     ResearchPayload,
     ResearchService,
+    ScreenRecord,
 )
 from champion.research.repositories.clickhouse import ClickHouseResearchRepository
 from champion.research.service import ClickHouseResearchService
@@ -101,6 +102,7 @@ async def get_research_capabilities() -> ResearchEnvelope[dict[str, object]]:
                 "get_corporate_actions",
                 "list_indices",
                 "get_index_constituents",
+                "screen_stocks",
             ],
             "max_limit": MAX_LIMIT,
         },
@@ -179,6 +181,55 @@ async def list_indices(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchEnvelope[list[IndexRecord]]:
     payload = await _resolve(service.list_indices(limit))
+    return _envelope(payload, payload.data)
+
+
+@router.get("/screen", response_model=ResearchEnvelope[list[ScreenRecord]])
+async def screen_stocks(
+    style: str = Query("blend", pattern="^(blend|quality|value|momentum|fundamental)$"),
+    sector: str | None = Query(None, max_length=128),
+    min_market_cap_cr: float | None = Query(None, ge=0),
+    max_market_cap_cr: float | None = Query(None, ge=0),
+    min_pe: float | None = None,
+    max_pe: float | None = None,
+    min_roe: float | None = None,
+    min_revenue_yoy: float | None = None,
+    min_profit_yoy: float | None = None,
+    min_quality: float | None = Query(None, ge=0, le=100),
+    min_value: float | None = Query(None, ge=0, le=100),
+    min_momentum: float | None = Query(None, ge=0, le=100),
+    min_ret_6m: float | None = None,
+    above_sma_200: bool = False,
+    include_suspect_prices: bool = False,
+    limit: int = Query(25, ge=1, le=MAX_LIMIT),
+    service: ResearchService = Depends(get_research_service),
+) -> ResearchEnvelope[list[ScreenRecord]]:
+    """Rank the liquid equity universe on factor scores. Not investment advice."""
+
+    filters = {
+        k: v
+        for k, v in {
+            "sector": sector,
+            "min_market_cap_cr": min_market_cap_cr,
+            "max_market_cap_cr": max_market_cap_cr,
+            "min_pe": min_pe,
+            "max_pe": max_pe,
+            "min_roe": min_roe,
+            "min_revenue_yoy": min_revenue_yoy,
+            "min_profit_yoy": min_profit_yoy,
+            "min_quality": min_quality,
+            "min_value": min_value,
+            "min_momentum": min_momentum,
+            "min_ret_6m": min_ret_6m,
+            "above_sma_200": above_sma_200 or None,
+            "include_suspect_prices": include_suspect_prices or None,
+        }.items()
+        if v is not None
+    }
+    try:
+        payload = await _resolve(service.screen_stocks(style, filters, limit))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _envelope(payload, payload.data)
 
 

@@ -11,6 +11,7 @@ from champion.research.contracts import (
     IndicatorRecord,
     PriceRecord,
     ResearchPayload,
+    ScreenRecord,
 )
 from champion.research.repositories.clickhouse import ClickHouseResearchRepository
 
@@ -107,6 +108,12 @@ class ClickHouseResearchService:
         envelope = self.repository.get_indices(limit=5000)
         names = sorted({row["index_name"] for row in envelope.data})[:limit]
         return self._payload(envelope, [IndexRecord(name=n) for n in names])
+
+    def screen_stocks(
+        self, style: str, filters: dict[str, Any], limit: int
+    ) -> ResearchPayload[list[ScreenRecord]]:
+        envelope = self.repository.screen_stocks(style, filters, limit=limit)
+        return self._payload(envelope, [ScreenRecord(**row) for row in envelope.data])
 
     def get_index_constituents(
         self, index_name: str, limit: int

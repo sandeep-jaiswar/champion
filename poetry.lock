@@ -580,6 +580,42 @@ files = [
 ]
 
 [[package]]
+name = "bt"
+version = "1.4.1"
+description = "A flexible backtesting framework for Python"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "bt-1.4.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:5b3703b1bebf8dcc62cbb7d0ae676496bec9abaeb8fac4b35ff2c4c3e560a935"},
+    {file = "bt-1.4.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bc09ac2ecfe761fa98d682754adc7371aff93b77fa05cfc2966331602db11f6a"},
+    {file = "bt-1.4.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:76dd7619283eb5e2e8c34eb49312de3c3d5f38f44d1a5049da97844f9ab82595"},
+    {file = "bt-1.4.1-cp311-cp311-win_amd64.whl", hash = "sha256:3519e260c51b3bde738b24e70996a3808ff09ce8f02db76a8673bed64800873a"},
+    {file = "bt-1.4.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:71140dee3ba032b00397dc516438af84be50a76d99010bd47c40cbb18b87d253"},
+    {file = "bt-1.4.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c6f769bf2aa6f554554c0fba3a3905fee46e0e20d0f405ccce8a9e514017f782"},
+    {file = "bt-1.4.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:baac5c156d63d34e040d516c0274543d65608ebc532dfe2e06ef819ab09c5883"},
+    {file = "bt-1.4.1-cp312-cp312-win_amd64.whl", hash = "sha256:c10a1d6be730a3ae16b423fca28e9a52f9cf9a46b2bc214cf3a9158b5085fef7"},
+    {file = "bt-1.4.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a0191f2d494d800ed6eedc46c3203ae2def2f391ea3f53c7186aa5170b8281de"},
+    {file = "bt-1.4.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d28e830de702625444988dbd7b120e75fdfa9cba1cdf8246b38524f502b873ed"},
+    {file = "bt-1.4.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ea9d5da4726c130b4d3d34a4695be5d06800536cb53670d371a0d80f01111a98"},
+    {file = "bt-1.4.1-cp313-cp313-win_amd64.whl", hash = "sha256:3671329dd0acca66be1769c5c34ff25d7c574bfe66962192251591b2742b38da"},
+    {file = "bt-1.4.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:e4f50371f942af04db40da8eb7a30e0a4eb91b125f7bd72741c9f4638f4ef9f6"},
+    {file = "bt-1.4.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9b7b2c387d46c4bf23d8bba0ac42d4b4f8d239883ec77be63db566c3c9cfdf65"},
+    {file = "bt-1.4.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ca368cfca2f038b8f52d5b151e70c33763b08c1a2721c0401f06625f5f5636f1"},
+    {file = "bt-1.4.1-cp314-cp314-win_amd64.whl", hash = "sha256:d8cd3e698ec842c4d3a02b5f28297f93aa2d8415bb75abd704b328ec27b47461"},
+    {file = "bt-1.4.1.tar.gz", hash = "sha256:8ff30b9547c8f1637dba6918fdc2e8c3a5a8c7477d6ece4fe1ca5e496ecd3173"},
+]
+
+[package.dependencies]
+ffn = ">=1.1.2"
+pyprind = ">=2.11"
+tqdm = ">=4"
+
+[package.extras]
+dev = ["build", "bump-my-version", "check-dist", "cibuildwheel", "codespell", "cython (>=0.29.25)", "ffn (>=1.1.2)", "hatch-cython", "hatchling", "klink (>=0.1.13)", "matplotlib (>=2)", "mdformat", "mdformat-myst", "mdformat-tables (>=1)", "numpy (>=1)", "pandas (>=0.19)", "pyprind (>=2.11)", "pytest", "pytest-benchmark", "pytest-cov", "ruff", "setuptools", "twine (>=6.1)", "ty", "uv", "wheel", "yardang (>=0.10.0)"]
+develop = ["build", "bump-my-version", "check-dist", "cibuildwheel", "codespell", "cython (>=0.29.25)", "ffn (>=1.1.2)", "hatch-cython", "hatchling", "klink (>=0.1.13)", "matplotlib (>=2)", "mdformat", "mdformat-myst", "mdformat-tables (>=1)", "numpy (>=1)", "pandas (>=0.19)", "pyprind (>=2.11)", "pytest", "pytest-benchmark", "pytest-cov", "ruff", "setuptools", "twine (>=6.1)", "ty", "uv", "wheel", "yardang (>=0.10.0)"]
+
+[[package]]
 name = "cachetools"
 version = "6.2.4"
 description = "Extensible memoizing collections and decorators"
@@ -1417,6 +1453,18 @@ fasttext = ["fasttext (>=0.9.1)", "numpy (>=1.19.3,<2)"]
 langdetect = ["langdetect (>=1.0.0)"]
 
 [[package]]
+name = "decorator"
+version = "5.3.2"
+description = "Decorators for Humans"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [
+    {file = "decorator-5.3.2-py3-none-any.whl", hash = "sha256:d3fb2a434ac31e231d14175ecbda823d83f26b7e45270cd7cd4d0350264b79e2"},
+    {file = "decorator-5.3.2.tar.gz", hash = "sha256:d9883f1b8259e3bfc42565d0bc6fdc760012008552aa449f75efd2d48319b82b"},
+]
+
+[[package]]
 name = "deprecated"
 version = "1.3.1"
 description = "Python @deprecated decorator to deprecate old python classes, functions or methods."
@@ -1637,6 +1685,33 @@ codecs = ["cramjam", "lz4", "zstandard"]
 lz4 = ["lz4"]
 snappy = ["cramjam"]
 zstandard = ["zstandard"]
+
+[[package]]
+name = "ffn"
+version = "1.4.1"
+description = "Financial functions for Python"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "ffn-1.4.1-py3-none-any.whl", hash = "sha256:3ce7bf828db8e392b8f9b0a11fd74a93c094fe0a7a0d173c9e5f060a12e5f3be"},
+    {file = "ffn-1.4.1.tar.gz", hash = "sha256:470c02fcd8be8a148b8033e9b80fb10ddd8e2102b18b94135c04492e6319779a"},
+]
+
+[package.dependencies]
+decorator = ">=5.0.7"
+matplotlib = ">=1"
+numpy = "*"
+pandas = ">=0.19"
+scikit-learn = ">=0.15"
+scipy = ">=0.15"
+tabulate = ">=0.7.5"
+
+[package.extras]
+dev = ["build", "bump-my-version", "check-dist", "codespell", "copier", "hatchling", "klink (>=0.1.13)", "mdformat", "mdformat-myst", "mdformat-tables (>=1)", "pytest", "pytest-benchmark", "pytest-cov", "ruff", "twine", "ty", "uv", "wheel", "yardang (>=0.10.0)"]
+develop = ["build", "bump-my-version", "check-dist", "codespell", "copier", "hatchling", "klink (>=0.1.13)", "mdformat", "mdformat-myst", "mdformat-tables (>=1)", "pytest", "pytest-benchmark", "pytest-cov", "ruff", "twine", "ty", "uv", "wheel", "yardang (>=0.10.0)"]
+test = ["pytest", "pytest-benchmark", "pytest-cov"]
+yahoo = ["yfinance (>=0.2)"]
 
 [[package]]
 name = "filelock"
@@ -4964,6 +5039,18 @@ files = [
 diagrams = ["jinja2", "railroad-diagrams"]
 
 [[package]]
+name = "pyprind"
+version = "2.11.3"
+description = "Python Progress Bar and Percent Indicator Utility"
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "PyPrind-2.11.3-py2.py3-none-any.whl", hash = "sha256:cc8edb66aabb18f25f7a3cce65312b3bc64b49992ddc93ba4cf511e5e25c1be3"},
+    {file = "PyPrind-2.11.3.tar.gz", hash = "sha256:e37dcab6e1a9c8e0a7f0fce65fde7a79e2deda1c75aa015910a49e2137b54cbf"},
+]
+
+[[package]]
 name = "pytest"
 version = "7.4.4"
 description = "pytest: simple powerful testing with Python"
@@ -6148,6 +6235,21 @@ tests = ["freezegun (>=0.2.8)", "pretend", "pytest (>=6.0)", "pytest-asyncio (>=
 typing = ["mypy (>=1.4)", "rich", "twisted"]
 
 [[package]]
+name = "tabulate"
+version = "0.10.0"
+description = "Pretty-print tabular data"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "tabulate-0.10.0-py3-none-any.whl", hash = "sha256:f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3"},
+    {file = "tabulate-0.10.0.tar.gz", hash = "sha256:e2cfde8f79420f6deeffdeda9aaec3b6bc5abce947655d17ac662b126e48a60d"},
+]
+
+[package.extras]
+widechars = ["wcwidth"]
+
+[[package]]
 name = "tenacity"
 version = "8.5.0"
 description = "Retry code until it succeeds"
@@ -6306,6 +6408,27 @@ files = [
     {file = "toml-0.10.2-py2.py3-none-any.whl", hash = "sha256:806143ae5bfb6a3c6e736a764057db0e6a0e05e338b5630894a5f779cabb4f9b"},
     {file = "toml-0.10.2.tar.gz", hash = "sha256:b3bda1d108d5dd99f4a20d24d9c348e91c4db7ab1b749200bded2f839ccbe68f"},
 ]
+
+[[package]]
+name = "tqdm"
+version = "4.70.2"
+description = "Fast, Extensible Progress Meter"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "tqdm-4.70.2-py3-none-any.whl", hash = "sha256:5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e"},
+    {file = "tqdm-4.70.2.tar.gz", hash = "sha256:ade66c02b42aad5b97ae4ac56d6a3811e1bba404be081ae325e95d510f39079c"},
+]
+
+[package.dependencies]
+colorama = {version = "*", markers = "platform_system == \"Windows\""}
+
+[package.extras]
+discord = ["envwrap (>=1.1,<2.0)", "requests"]
+notebook = ["ipywidgets (>=6)"]
+slack = ["envwrap (>=1.1,<2.0)", "slack-sdk"]
+telegram = ["envwrap (>=1.1,<2.0)", "requests"]
 
 [[package]]
 name = "typer"
@@ -7177,4 +7300,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "f516b178c5e6fe937babe2def9dd7215ce0a93cb29efe2224ccfa4474ac77fcd"
+content-hash = "43ace0adba5f69987537fca0f9225914133839b83c26d505bd15549532cc0ecb"

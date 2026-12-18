@@ -170,6 +170,46 @@ def build_evidence_pack(
                 )
             ind["as_of"] = env.data[0]["trade_date"]
 
+    fac_env = repo.get_factors(symbol)
+    factors = fac_env.data or {}
+    if factors:
+        e_fac = ev.add(
+            fac_env, f"Factor snapshot for {symbol} (adjusted returns, scores, ownership)"
+        )
+        factors["evidence"] = e_fac
+        # Raw-price returns break across splits/bonuses; prefer the adjusted ones when we have them.
+        snapshot["return_1m_pct"] = (
+            _pct100(factors.get("ret_1m"))
+            if factors.get("ret_1m") is not None
+            else snapshot["return_1m_pct"]
+        )
+        snapshot["return_6m_pct"] = (
+            _pct100(factors.get("ret_6m"))
+            if factors.get("ret_6m") is not None
+            else snapshot["return_6m_pct"]
+        )
+        snapshot["return_1y_pct"] = (
+            _pct100(factors.get("ret_12m"))
+            if factors.get("ret_12m") is not None
+            else snapshot["return_1y_pct"]
+        )
+        if (factors.get("max_1d_move") or 0) > 0.5:
+            limits.append(
+                f"Adjusted price history still has a {factors['max_1d_move']:.0%} one-day move; this is "
+                "usually an unadjusted demerger/merger, so returns and drawdown may be unreliable."
+            )
+        if not factors.get("in_universe"):
+            limits.append(
+                "Not in the liquid INE-equity ranking universe (illiquid, stale or not a company share); scores are not comparable."
+            )
+        limits.append(
+            "Ownership factors use promoter holding only; the source has no FII/DII/mutual-fund/pledge split."
+        )
+    else:
+        limits.append(
+            "No factor snapshot for this symbol; scores and adjusted returns are unavailable."
+        )
+
     earn = _earnings(repo, symbol)
     fin = repo.get_financials(symbol, limit=24)
     e_fin = ev.add(fin, f"Quarterly financials for {symbol}")
@@ -278,6 +318,7 @@ def build_evidence_pack(
         "instrument": {**inst, "evidence": e_id},
         "snapshot": snapshot,
         "technicals": ind,
+        "factors": factors,
         "valuation": valuation,
         "quarters": quarters,
         "quarters_evidence": e_fin,
@@ -290,6 +331,10 @@ def build_evidence_pack(
         "evidence": ev.items,
         "disclaimer": DISCLAIMER,
     }
+
+
+def _pct100(v: float | None) -> float | None:
+    return None if v is None else round(v * 100, 1)
 
 
 def _f(v: Any, nd: int = 1) -> str:
@@ -336,6 +381,32 @@ def render_markdown(p: dict[str, Any]) -> str:
             f"{_f(q['eps'], 2)} | {_f(q['total_assets'], 0)} | {_f(q['total_equity'], 0)} |"
         )
     L.append(f"\nAmounts as reported (INR crore) [{p['quarters_evidence']}].")
+    fx = p.get("factors") or {}
+    if fx:
+
+        def sc(key: str) -> str:
+            return "n/a" if fx.get(key) is None else f"{fx[key]:.0f}"
+
+        def pc(key: str) -> str:
+            return "n/a" if fx.get(key) is None else f"{fx[key] * 100:.1f}%"
+
+        L += [
+            "",
+            "## Factor scorecard",
+            f"Percentile ranks (0-100, higher is better) within the liquid INE-equity universe, as of {fx['as_of']} [{fx['evidence']}].",
+            "",
+            "| Quality | Value | Momentum | Blend |",
+            "|---|---|---|---|",
+            f"| {sc('quality_score')} | {sc('value_score')} | {sc('momentum_score')} | {sc('blend_score')} |",
+            "",
+            f"- Growth (latest quarter YoY): revenue {pc('revenue_yoy')}, profit {pc('profit_yoy')}; "
+            f"trailing ROE {_f(fx.get('roe_ttm'))}%, net margin {_f(fx.get('net_margin'))}%.",
+            f"- Risk (adjusted prices): 1y volatility {pc('volatility_1y')}, max drawdown {pc('max_drawdown_1y')}, "
+            f"{pc('dist_52w_high')} from 52-week high.",
+            f"- Promoter holding {_f(fx.get('promoter_pct'))}% (QoQ change {_f(fx.get('promoter_chg_qoq'), 2)} pp); "
+            f"net bulk/block deal value last 90d INR {_f((fx.get('net_deal_value_90d') or 0) / 1e7, 1)} crore "
+            f"over {fx.get('deals_90d') or 0} deals.",
+        ]
     if t:
         L += [
             "",

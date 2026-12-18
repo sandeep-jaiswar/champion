@@ -16,6 +16,7 @@ from champion.orchestration.flows.combined_flows import (
     combined_equity_etl_flow,
 )
 from champion.orchestration.flows.corporate_actions_flow import corporate_actions_etl_flow
+from champion.orchestration.flows.financeindia_flow import financeindia_silver_flow
 from champion.orchestration.flows.flows import (
     bhavcopy_backfill_flow,
     index_constituent_etl_flow,
@@ -26,6 +27,12 @@ from champion.orchestration.flows.macro_flow import macro_indicators_flow
 from champion.orchestration.flows.mca_financials_flow import mca_financials_etl_flow
 from champion.orchestration.flows.normalization_job import raw_to_normalized_flow
 from champion.orchestration.flows.quarterly_financial_flow import quarterly_financials_etl_flow
+from champion.orchestration.flows.research_data_flow import (
+    factors_flow,
+    features_indicators_flow,
+    index_constituents_archive_flow,
+    instrument_profile_flow,
+)
 from champion.orchestration.flows.shareholding_flow import (
     bse_shareholding_etl_flow,
     nse_shareholding_etl_flow,
@@ -188,6 +195,46 @@ INGESTION_FLOWS: tuple[IngestionFlowSpec, ...] = (
         cron="0 20 * * 1-5",
         parameters={"load_to_clickhouse": True},
         tags=("ingestion", "nse", "fundamentals", "shareholding"),
+    ),
+    IngestionFlowSpec(
+        key="financeindia-silver",
+        flow=financeindia_silver_flow,
+        deployment_name="financeindia-silver-daily",
+        description="financeindia delivery %, index valuation, surveillance, FII/DII and sector profiles",
+        cron="30 19 * * 1-5",
+        tags=("ingestion", "nse", "financeindia", "daily"),
+    ),
+    IngestionFlowSpec(
+        key="index-membership-archive",
+        flow=index_constituents_archive_flow,
+        deployment_name="index-membership-weekly",
+        description="NSE index membership snapshots from archive files",
+        cron="0 19 * * 6",
+        tags=("research", "nse", "indices"),
+    ),
+    IngestionFlowSpec(
+        key="instrument-profile",
+        flow=instrument_profile_flow,
+        deployment_name="instrument-profile-daily",
+        description="One clean identity and sector row per symbol",
+        cron="45 19 * * 1-5",
+        tags=("research", "reference"),
+    ),
+    IngestionFlowSpec(
+        key="features-indicators",
+        flow=features_indicators_flow,
+        deployment_name="features-indicators-daily",
+        description="Split-adjusted technical indicators (incremental)",
+        cron="0 21 * * 1-5",
+        tags=("research", "features", "daily"),
+    ),
+    IngestionFlowSpec(
+        key="factor-snapshot",
+        flow=factors_flow,
+        deployment_name="factor-snapshot-daily",
+        description="Point-in-time quality/value/momentum factor snapshot (skips an existing date)",
+        cron="30 21 * * 1-5",
+        tags=("research", "factors", "daily"),
     ),
 )
 

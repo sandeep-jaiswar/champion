@@ -104,6 +104,7 @@ def test_metadata_describes_only_allowlisted_datasets():
         "indices",
         "profile",
         "macro",
+        "factors",
     }
 
 
@@ -139,3 +140,44 @@ def test_index_constituents_return_only_latest_snapshot():
     ClickHouseResearchRepository(client).get_indices(index_name="nifty50")
     query, params = client.calls[0]
     assert "max(effective_date)" in query and params["index_name"] == "NIFTY50"
+
+
+def test_financials_read_collapses_unmerged_duplicates():
+    client = FakeClient()
+    ClickHouseResearchRepository(client).get_financials("INFY")
+    assert " FINAL" in client.calls[0][0]
+
+
+def test_screen_stocks_is_allowlisted_parameterized_and_bounded():
+    client = FakeClient()
+    repo = ClickHouseResearchRepository(client)
+    repo.screen_stocks(
+        "momentum",
+        {"sector": "IT'; DROP TABLE x;--", "min_roe": 15, "above_sma_200": True},
+        limit=5,
+    )
+    query, params = client.calls[0]
+    assert "DROP" not in query and params["sector"].startswith("IT'")
+    assert params["min_roe"] == 15.0 and params["limit"] == 5
+    assert "s.in_universe = 1" in query and "max_1d_move" in query
+    assert "ORDER BY rank_score DESC" in query
+    with pytest.raises(ValueError, match="style"):
+        repo.screen_stocks("hot-tips", {})
+    with pytest.raises(ValueError, match="unsupported filters"):
+        repo.screen_stocks("blend", {"order_by": "x; DROP TABLE y"})
+    with pytest.raises(ValueError):
+        repo.screen_stocks("blend", {}, limit=10**6)
+
+
+def test_screen_stocks_can_include_suspect_price_series():
+    client = FakeClient()
+    ClickHouseResearchRepository(client).screen_stocks("blend", {"include_suspect_prices": True})
+    assert "max_1d_move" not in client.calls[0][0]
+
+
+def test_get_factors_is_parameterized_and_returns_empty_dict_when_missing():
+    client = FakeClient([])
+    env = ClickHouseResearchRepository(client).get_factors("infy'; DROP TABLE x;--")
+    query, params = client.calls[0]
+    assert env.data == {} and "DROP" not in query
+    assert params["symbol"] == "INFY'; DROP TABLE X;--" and "factor_snapshot" in query

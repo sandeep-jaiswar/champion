@@ -30,6 +30,9 @@ class ResearchService(Protocol):
     async def screen_peers(self, **arguments: Any) -> Any:
         ...
 
+    async def screen_stocks(self, **arguments: Any) -> Any:
+        ...
+
     async def get_macro_series(self, **arguments: Any) -> Any:
         ...
 

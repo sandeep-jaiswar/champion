@@ -120,4 +120,19 @@ class ResearchMCPDispatcher:
                     raise MCPDispatchError(
                         "invalid_arguments", f"filters.{field} must be a non-negative number"
                     )
+        if name == "screen_stocks":
+            filters = arguments.get("filters", {})
+            for key, value in filters.items():
+                if key in ("above_sma_200", "include_suspect_prices"):
+                    if not isinstance(value, bool):
+                        raise MCPDispatchError(
+                            "invalid_arguments", f"filters.{key} must be a boolean"
+                        )
+                elif key == "sector":
+                    if not isinstance(value, str) or not value:
+                        raise MCPDispatchError(
+                            "invalid_arguments", "filters.sector must be a string"
+                        )
+                elif isinstance(value, bool) or not isinstance(value, int | float):
+                    raise MCPDispatchError("invalid_arguments", f"filters.{key} must be a number")
         return arguments

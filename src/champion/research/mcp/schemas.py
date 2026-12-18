@@ -79,6 +79,43 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
+        "name": "screen_stocks",
+        "description": (
+            "Rank the liquid Indian equity universe by factor scores (quality, value, momentum, "
+            "blend) with allowlisted filters. Scores are percentile ranks, not recommendations."
+        ),
+        "inputSchema": _schema(
+            {
+                "style": {
+                    "type": "string",
+                    "enum": ["blend", "quality", "value", "momentum", "fundamental"],
+                },
+                "filters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "sector": {"type": "string", "maxLength": 128},
+                        "min_market_cap_cr": {"type": "number", "minimum": 0},
+                        "max_market_cap_cr": {"type": "number", "minimum": 0},
+                        "min_pe": {"type": "number"},
+                        "max_pe": {"type": "number"},
+                        "min_roe": {"type": "number"},
+                        "min_revenue_yoy": {"type": "number"},
+                        "min_profit_yoy": {"type": "number"},
+                        "min_quality": {"type": "number", "minimum": 0, "maximum": 100},
+                        "min_value": {"type": "number", "minimum": 0, "maximum": 100},
+                        "min_momentum": {"type": "number", "minimum": 0, "maximum": 100},
+                        "min_ret_6m": {"type": "number"},
+                        "above_sma_200": {"type": "boolean"},
+                        "include_suspect_prices": {"type": "boolean"},
+                    },
+                },
+                "limit": _ROWS,
+            },
+            ["filters"],
+        ),
+    },
+    {
         "name": "get_macro_series",
         "description": "Read a bounded macroeconomic time series.",
         "inputSchema": _schema(
