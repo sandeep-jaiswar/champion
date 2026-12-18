@@ -69,7 +69,7 @@ jobs:
 
       - name: Run MyPy (type check)
         run: |
-          poetry run mypy src/ --ignore-missing-imports || true
+          poetry run mypy src/ --ignore-missing-imports
 
       - name: Validate module imports
         run: |
