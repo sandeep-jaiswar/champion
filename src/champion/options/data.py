@@ -108,7 +108,14 @@ def _read_index_series(data_dir: Path, index_names: set[str]) -> pd.DataFrame:
     pdf = raw.to_pandas()
     pdf["trade_date"] = pd.to_datetime(pdf["Index Date"], format="%d-%m-%Y", errors="coerce")
     pdf = pdf.dropna(subset=["trade_date"])
-    for num_col in ("Open Index Value", "High Index Value", "Low Index Value", "Closing Index Value", "P/E", "P/B"):
+    for num_col in (
+        "Open Index Value",
+        "High Index Value",
+        "Low Index Value",
+        "Closing Index Value",
+        "P/E",
+        "P/B",
+    ):
         if num_col in pdf.columns:
             pdf[num_col] = pd.to_numeric(pdf[num_col], errors="coerce")
         else:
@@ -133,7 +140,11 @@ def _read_macro_pivot(data_dir: Path) -> pd.DataFrame:
     wanted = {"GSEC_10Y_YIELD", "INTERBANK_CALL_RATE", "USD_INR_EXCHANGE_RATE", "CPI_INFLATION_YOY"}
     for path in files:
         schema = pl.read_parquet_schema(path)
-        if "indicator_code" not in schema or "indicator_date" not in schema or "value" not in schema:
+        if (
+            "indicator_code" not in schema
+            or "indicator_date" not in schema
+            or "value" not in schema
+        ):
             continue
         df = pl.read_parquet(
             path,
@@ -254,8 +265,10 @@ def build_options_panel_from_frames(
     df["low"] = pd.to_numeric(df.get("low", df["spot"]), errors="coerce").fillna(df["spot"])
     df = df.dropna(subset=["spot"]).reset_index(drop=True)
 
-    vix = vix_df.sort_values("trade_date").drop_duplicates("trade_date")[["trade_date", "close"]].rename(
-        columns={"close": "vix_pct"}
+    vix = (
+        vix_df.sort_values("trade_date")
+        .drop_duplicates("trade_date")[["trade_date", "close"]]
+        .rename(columns={"close": "vix_pct"})
     )
     vix["trade_date"] = pd.to_datetime(vix["trade_date"])
     vix["vix_pct"] = pd.to_numeric(vix["vix_pct"], errors="coerce")
@@ -276,7 +289,9 @@ def build_options_panel_from_frames(
 
     # Parkinson range volatility (captures intraday range expansion)
     hl_ratio = np.log((df["high"] / df["low"]).clip(lower=1.0))
-    parkinson_var = pd.Series((hl_ratio**2) / (4.0 * math.log(2.0)), index=df.index, dtype="float64")
+    parkinson_var = pd.Series(
+        (hl_ratio**2) / (4.0 * math.log(2.0)), index=df.index, dtype="float64"
+    )
     df["parkinson_vol_20d"] = np.sqrt(parkinson_var.rolling(20, min_periods=20).mean()) * ann
 
     df["vol_ratio_5_20"] = df["rv_5d"] / df["rv_20d"].replace(0.0, np.nan)
@@ -298,7 +313,9 @@ def build_options_panel_from_frames(
         )
         peer_rv_60d = peer_log_ret.rolling(60, min_periods=40).std() * ann
         if symbol.upper() == "BANKNIFTY":
-            vol_ratio = (df["rv_60d"] / peer_rv_60d.replace(0.0, np.nan)).clip(0.85, 1.55).fillna(1.15)
+            vol_ratio = (
+                (df["rv_60d"] / peer_rv_60d.replace(0.0, np.nan)).clip(0.85, 1.55).fillna(1.15)
+            )
             df["iv_proxy"] = df["vix"] * vol_ratio
             df["rel_bank_nifty_20d"] = df["ret_20d"] - df["peer_close"].pct_change(20)
         else:
@@ -340,13 +357,36 @@ def build_options_panel_from_frames(
         m = macro_df.sort_values("trade_date").copy()
         m["trade_date"] = pd.to_datetime(m["trade_date"])
         df = df.sort_values("trade_date").reset_index(drop=True)
-        for col in ("GSEC_10Y_YIELD", "INTERBANK_CALL_RATE", "USD_INR_EXCHANGE_RATE", "CPI_INFLATION_YOY"):
+        for col in (
+            "GSEC_10Y_YIELD",
+            "INTERBANK_CALL_RATE",
+            "USD_INR_EXCHANGE_RATE",
+            "CPI_INFLATION_YOY",
+        ):
             if col in m.columns:
-                series = m[["trade_date", col]].dropna(subset=[col]).drop_duplicates("trade_date", keep="last")
-                df = pd.merge_asof(df, series.sort_values("trade_date"), on="trade_date", direction="backward")
-        gsec_col = df["GSEC_10Y_YIELD"] if "GSEC_10Y_YIELD" in df.columns else pd.Series(np.nan, index=df.index)
-        call_col = df["INTERBANK_CALL_RATE"] if "INTERBANK_CALL_RATE" in df.columns else pd.Series(np.nan, index=df.index)
-        fx_col = df["USD_INR_EXCHANGE_RATE"] if "USD_INR_EXCHANGE_RATE" in df.columns else pd.Series(np.nan, index=df.index)
+                series = (
+                    m[["trade_date", col]]
+                    .dropna(subset=[col])
+                    .drop_duplicates("trade_date", keep="last")
+                )
+                df = pd.merge_asof(
+                    df, series.sort_values("trade_date"), on="trade_date", direction="backward"
+                )
+        gsec_col = (
+            df["GSEC_10Y_YIELD"]
+            if "GSEC_10Y_YIELD" in df.columns
+            else pd.Series(np.nan, index=df.index)
+        )
+        call_col = (
+            df["INTERBANK_CALL_RATE"]
+            if "INTERBANK_CALL_RATE" in df.columns
+            else pd.Series(np.nan, index=df.index)
+        )
+        fx_col = (
+            df["USD_INR_EXCHANGE_RATE"]
+            if "USD_INR_EXCHANGE_RATE" in df.columns
+            else pd.Series(np.nan, index=df.index)
+        )
         gsec = pd.to_numeric(gsec_col, errors="coerce")
         call = pd.to_numeric(call_col, errors="coerce")
         df["risk_free_rate"] = (gsec.fillna(call).fillna(6.5) / 100.0).clip(0.02, 0.15)
@@ -363,7 +403,9 @@ def build_options_panel_from_frames(
         b = b.groupby("trade_date", as_index=False)[["breadth_adv_pct", "median_deliv_pct"]].mean()
         if b["trade_date"].duplicated().any():
             raise ValueError("breadth_df must contain at most one row per trade_date")
-        df = df.merge(b[["trade_date", "breadth_adv_pct", "median_deliv_pct"]], on="trade_date", how="left")
+        df = df.merge(
+            b[["trade_date", "breadth_adv_pct", "median_deliv_pct"]], on="trade_date", how="left"
+        )
     else:
         df["breadth_adv_pct"] = np.nan
         df["median_deliv_pct"] = np.nan
@@ -398,7 +440,9 @@ def load_options_market_panel(
     """Load real lake data and build the options market panel for ``symbol``."""
     sym = symbol.upper()
     if sym not in UNDERLYING_SPECS:
-        raise ValueError(f"Unsupported underlying '{symbol}'. Choose from {sorted(UNDERLYING_SPECS)}")
+        raise ValueError(
+            f"Unsupported underlying '{symbol}'. Choose from {sorted(UNDERLYING_SPECS)}"
+        )
 
     spec = UNDERLYING_SPECS[sym]
     peer_name = "Nifty Bank" if sym == "NIFTY" else "Nifty 50"

@@ -160,7 +160,9 @@ def prepare_cross_sectional_features(
         ranked_frames.append(work)
 
     out = pd.concat(ranked_frames, axis=0).sort_values(["as_of", "symbol"]).reset_index(drop=True)
-    out["quality_x_mom"] = np.clip(0.5 * out["quality_score"] + 0.5 * out["momentum_score"], -0.5, 0.5)
+    out["quality_x_mom"] = np.clip(
+        0.5 * out["quality_score"] + 0.5 * out["momentum_score"], -0.5, 0.5
+    )
     out["smooth_mom"] = np.clip(0.5 * out["mom_sharpe_12_1"] - 0.5 * out["max_ret_20d"], -0.5, 0.5)
     return out[["as_of", "symbol", *ENGINEERED_FEATURES]]
 
@@ -612,7 +614,15 @@ def save_model_artifacts(
                 k: {
                     m: float(v)
                     for m, v in stats.items()
-                    if m in ("cagr", "sharpe", "max_drawdown", "excess_cagr", "beats_random_share", "avg_turnover")
+                    if m
+                    in (
+                        "cagr",
+                        "sharpe",
+                        "max_drawdown",
+                        "excess_cagr",
+                        "beats_random_share",
+                        "avg_turnover",
+                    )
                 }
                 for k, stats in split_report["comparison"].items()
             },

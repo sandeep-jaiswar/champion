@@ -126,7 +126,11 @@ def bsm_price(
         return float(intrinsic)
     if sigma <= 1e-8:
         discounted_strike = strike * math.exp(-r * t)
-        return float(max(spot - discounted_strike, 0.0) if option_type == "CE" else max(discounted_strike - spot, 0.0))
+        return float(
+            max(spot - discounted_strike, 0.0)
+            if option_type == "CE"
+            else max(discounted_strike - spot, 0.0)
+        )
     d1, d2 = _d1_d2(spot, strike, t, r, sigma)
     disc = math.exp(-r * t)
     if option_type == "CE":

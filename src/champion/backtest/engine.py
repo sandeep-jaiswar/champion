@@ -90,7 +90,9 @@ def eligible(history: pl.DataFrame, config: StrategyConfig) -> pl.DataFrame:
 def select_picks(history: pl.DataFrame, config: StrategyConfig) -> pl.DataFrame:
     """Top-N per rebalance date by the style score, with optional rank-buffer hysteresis."""
     score = STYLES[config.style]
-    pool = eligible(history, config).sort(["as_of", score, "symbol"], descending=[False, True, False])
+    pool = eligible(history, config).sort(
+        ["as_of", score, "symbol"], descending=[False, True, False]
+    )
     if config.hold_buffer <= 1.0:
         return (
             pool.group_by(["as_of"], maintain_order=True)
@@ -409,9 +411,7 @@ def run_backtest(
     if baseline_draws > 0:
         clipped_prices = adjusted_prices.loc[: pd.Timestamp(config.end)]
         stats.update(
-            random_baseline(
-                history, clipped_prices, config, picks, effective, draws=baseline_draws
-            )
+            random_baseline(history, clipped_prices, config, picks, effective, draws=baseline_draws)
         )
     notes = [
         "Price returns on split/bonus-adjusted prices; dividends excluded (understates all series).",

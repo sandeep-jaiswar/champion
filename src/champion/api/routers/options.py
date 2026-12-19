@@ -14,6 +14,17 @@ from champion.options.pricing import STRATEGY_SPECS
 
 router = APIRouter(prefix="/options", tags=["Options Analytics"])
 
+_OPTION_ARTIFACTS: dict[str, tuple[Path, Path]] = {
+    "NIFTY": (
+        Path("data/models/options_nifty_metadata.json"),
+        Path("data/models/options_nifty_backtest_equity.csv"),
+    ),
+    "BANKNIFTY": (
+        Path("data/models/options_banknifty_metadata.json"),
+        Path("data/models/options_banknifty_backtest_equity.csv"),
+    ),
+}
+
 
 @router.get("/strategies")
 async def list_option_strategies() -> dict[str, Any]:
@@ -27,8 +38,7 @@ async def list_option_strategies() -> dict[str, Any]:
                 "vol_bias": spec.vol_bias,
                 "description": spec.description,
                 "legs": [
-                    {"option_type": t, "target_delta": d, "qty_sign": q}
-                    for t, d, q in spec.legs
+                    {"option_type": t, "target_delta": d, "qty_sign": q} for t, d, q in spec.legs
                 ],
             }
             for spec in STRATEGY_SPECS.values()
@@ -52,9 +62,7 @@ async def get_options_analysis(
     # Keep artifact access rooted at the application-owned directory. The
     # legacy hidden query parameter is intentionally ignored so request input
     # cannot influence filesystem paths.
-    base = Path("data/models").resolve()
-    meta_path = base / f"options_{sym.lower()}_metadata.json"
-    eq_path = base / f"options_{sym.lower()}_backtest_equity.csv"
+    meta_path, eq_path = _OPTION_ARTIFACTS[sym]
 
     if not meta_path.exists():
         raise HTTPException(
@@ -70,8 +78,7 @@ async def get_options_analysis(
     if eq_path.exists():
         eq_df = pd.read_csv(eq_path)
         equity_curve = [
-            {str(k): v for k, v in row.items()}
-            for row in eq_df.tail(500).to_dict(orient="records")
+            {str(k): v for k, v in row.items()} for row in eq_df.tail(500).to_dict(orient="records")
         ]
 
     return {

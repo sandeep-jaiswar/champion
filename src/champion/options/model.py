@@ -196,7 +196,9 @@ class OptionsStrategyModel:
         clean = train_df.dropna(subset=["fwd_rv", "fwd_ret", "best_strategy"]).copy()
         clean = clean[clean["fwd_rv"] > 1e-4]
         if len(clean) < 80:
-            raise ValueError(f"Insufficient labeled rows ({len(clean)}) to train OptionsStrategyModel")
+            raise ValueError(
+                f"Insufficient labeled rows ({len(clean)}) to train OptionsStrategyModel"
+            )
 
         X = self._extract_X(clean)
         y_log_rv = np.log(clean["fwd_rv"].to_numpy(dtype=np.float64))
@@ -288,7 +290,9 @@ class OptionsStrategyModel:
             if vix_jump >= self.config.vix_spike_gate or vrp_val < self.config.min_predicted_vrp:
                 rec_strats.append("NO_TRADE")
                 rec_confs.append(
-                    float(row_p[self.classes_.index("NO_TRADE")]) if "NO_TRADE" in self.classes_ else 0.75
+                    float(row_p[self.classes_.index("NO_TRADE")])
+                    if "NO_TRADE" in self.classes_
+                    else 0.75
                 )
                 continue
             if expected_rom:
@@ -299,10 +303,18 @@ class OptionsStrategyModel:
                     + 0.02 * (float(row_p[self.classes_.index(s)]) if s in self.classes_ else 0.0),
                 )
                 best_edge = float(expected_rom[best_name][row_idx])
-                best_p = float(row_p[self.classes_.index(best_name)]) if best_name in self.classes_ else 0.0
+                best_p = (
+                    float(row_p[self.classes_.index(best_name)])
+                    if best_name in self.classes_
+                    else 0.0
+                )
                 if best_edge < self.config.min_expected_rom:
                     rec_strats.append("NO_TRADE")
-                    rec_confs.append(float(row_p[self.classes_.index("NO_TRADE")]) if "NO_TRADE" in self.classes_ else max(0.0, 1.0 - best_p))
+                    rec_confs.append(
+                        float(row_p[self.classes_.index("NO_TRADE")])
+                        if "NO_TRADE" in self.classes_
+                        else max(0.0, 1.0 - best_p)
+                    )
                 else:
                     rec_strats.append(best_name)
                     rec_confs.append(best_p)
@@ -312,7 +324,11 @@ class OptionsStrategyModel:
                 best_name = self.classes_[best_active_i]
                 if best_p < self.config.min_confidence:
                     rec_strats.append("NO_TRADE")
-                    rec_confs.append(float(row_p[self.classes_.index("NO_TRADE")]) if "NO_TRADE" in self.classes_ else 1.0 - best_p)
+                    rec_confs.append(
+                        float(row_p[self.classes_.index("NO_TRADE")])
+                        if "NO_TRADE" in self.classes_
+                        else 1.0 - best_p
+                    )
                 else:
                     rec_strats.append(best_name)
                     rec_confs.append(best_p)
@@ -336,10 +352,14 @@ class OptionsStrategyModel:
     def feature_importances(self) -> pd.DataFrame:
         """Return Ridge + LogisticRegression standardized coefficient magnitudes."""
         if not self.is_fitted:
-            return pd.DataFrame(columns=["feature", "rv_importance", "strategy_importance", "combined"])
+            return pd.DataFrame(
+                columns=["feature", "rv_importance", "strategy_importance", "combined"]
+            )
         ridge_coef = np.abs(np.asarray(self.rv_ridge.named_steps["ridge"].coef_, dtype=float))
         ridge_norm = ridge_coef / (ridge_coef.sum() + 1e-12)
-        lr_coef = np.mean(np.abs(np.asarray(self.cls_logreg.named_steps["logreg"].coef_, dtype=float)), axis=0)
+        lr_coef = np.mean(
+            np.abs(np.asarray(self.cls_logreg.named_steps["logreg"].coef_, dtype=float)), axis=0
+        )
         lr_norm = lr_coef / (lr_coef.sum() + 1e-12)
         combined = 0.50 * ridge_norm + 0.50 * lr_norm
         return (
@@ -440,7 +460,9 @@ def score_options_walk_forward(
         train_slice = train_slice.dropna(subset=["fwd_rv", "fwd_ret"])
         if len(train_slice) >= 80:
             train_slice["best_strategy"] = _label_best_strategies(
-                train_slice, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+                train_slice,
+                strategies=cfg.active_strategies,
+                min_edge_rom=cfg.min_edge_rom,
                 normalization_source=train_slice,
             )
             if train_slice["best_strategy"].nunique() >= 2:
@@ -460,9 +482,13 @@ def score_options_walk_forward(
 
     # Fit final production model on latest rolling window of labeled dates
     prod_labeled = labeled[labeled["exit_date_dt"] < pd.Timestamp(labeled.iloc[-1]["trade_date"])]
-    prod_labeled = prod_labeled.dropna(subset=["fwd_rv", "fwd_ret"]).tail(cfg.rolling_train_days).copy()
+    prod_labeled = (
+        prod_labeled.dropna(subset=["fwd_rv", "fwd_ret"]).tail(cfg.rolling_train_days).copy()
+    )
     prod_labeled["best_strategy"] = _label_best_strategies(
-        prod_labeled, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+        prod_labeled,
+        strategies=cfg.active_strategies,
+        min_edge_rom=cfg.min_edge_rom,
         normalization_source=prod_labeled,
     )
     final_model = OptionsStrategyModel(cfg).fit(prod_labeled)
@@ -489,15 +515,15 @@ def train_and_evaluate_options_split(
     labeled["trade_date_dt"] = pd.to_datetime(labeled["trade_date"]).dt.date
 
     labeled["exit_date_dt"] = pd.to_datetime(labeled["exit_date"], errors="coerce")
-    train_pool = labeled[labeled["trade_date_dt"] <= train_end].dropna(
-        subset=["fwd_rv", "fwd_ret"]
-    )
+    train_pool = labeled[labeled["trade_date_dt"] <= train_end].dropna(subset=["fwd_rv", "fwd_ret"])
     train_pool = train_pool[train_pool["exit_date_dt"].dt.date <= train_end]
     if len(train_pool) <= 80:
         raise ValueError(f"Insufficient training rows before {train_end}: {len(train_pool)}")
     train_df = train_pool.copy()
     train_df["best_strategy"] = _label_best_strategies(
-        train_df, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+        train_df,
+        strategies=cfg.active_strategies,
+        min_edge_rom=cfg.min_edge_rom,
         normalization_source=train_df,
     )
 
@@ -581,11 +607,7 @@ def generate_latest_strategic_calls(
     t_exp = dte_days / 365.0
 
     # Always show top-ranked active strategy legs even if primary call is NO_TRADE
-    prob_map = {
-        c: float(pred[f"prob_{c}"])
-        for c in model.classes_
-        if f"prob_{c}" in pred
-    }
+    prob_map = {c: float(pred[f"prob_{c}"]) for c in model.classes_ if f"prob_{c}" in pred}
     best_active = max(
         (c for c in prob_map if c != "NO_TRADE"),
         key=lambda c: prob_map[c],
@@ -711,7 +733,8 @@ def save_options_artifacts(
                 k: {
                     m: float(v)
                     for m, v in st.items()
-                    if m in (
+                    if m
+                    in (
                         "cagr",
                         "collateral_cagr",
                         "sharpe",

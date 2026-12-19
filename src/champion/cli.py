@@ -404,7 +404,9 @@ def research_train(
     )
     costs = IndiaDeliveryCosts()
 
-    typer.echo(f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})...")
+    typer.echo(
+        f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})..."
+    )
     split_report = train_and_evaluate_split(
         history, prices.adjusted_wide, train_end=train_end_dt, top_n=top_n, hold_buffer=hold_buffer
     )
@@ -540,8 +542,19 @@ def options_backtest(
             hold_days=hold_days,
             dte_days=dte_days,
         )
-        table = Table(title=f"Options Strategy Comparison: {symbol.upper()} ({start_dt} to {end_dt})")
-        for col in ("Strategy", "CAGR", "Collat+5.5%", "Sharpe", "Max DD", "Win Rate", "PF", "Trades"):
+        table = Table(
+            title=f"Options Strategy Comparison: {symbol.upper()} ({start_dt} to {end_dt})"
+        )
+        for col in (
+            "Strategy",
+            "CAGR",
+            "Collat+5.5%",
+            "Sharpe",
+            "Max DD",
+            "Win Rate",
+            "PF",
+            "Trades",
+        ):
             table.add_column(col, justify="left" if col == "Strategy" else "right")
         for s_name, st in results.items():
             table.add_row(
@@ -624,7 +637,9 @@ def options_train(
         dte_days=dte_days,
         active_strategies=ALL_ACTIVE_STRATEGIES if include_debit else CREDIT_VRP_STRATEGIES,
     )
-    typer.echo(f"Preparing payoff labels & running strict OOS options split for {symbol.upper()} (train <= {train_end_dt})...")
+    typer.echo(
+        f"Preparing payoff labels & running strict OOS options split for {symbol.upper()} (train <= {train_end_dt})..."
+    )
     labeled_panel = prepare_labeled_options_panel(panel, symbol=symbol, config=ml_cfg)
     split_report = train_and_evaluate_options_split(
         panel, symbol=symbol, train_end=train_end_dt, config=ml_cfg, labeled_panel=labeled_panel
@@ -713,7 +728,9 @@ def options_train(
 @options_app.command("call")
 def options_call(
     symbol: str = typer.Option("NIFTY", help="Underlying index: NIFTY | BANKNIFTY"),
-    models_dir: str = typer.Option("data/models", help="Directory containing saved options artifacts"),
+    models_dir: str = typer.Option(
+        "data/models", help="Directory containing saved options artifacts"
+    ),
 ):
     """Display the latest saved strategic options call, legs, and Greeks."""
     import json

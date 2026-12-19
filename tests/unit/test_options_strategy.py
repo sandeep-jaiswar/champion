@@ -8,9 +8,6 @@ from datetime import date
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 from champion.api.routers.options import router as options_router
 from champion.options.backtest import (
     OptionsBacktestConfig,
@@ -36,6 +33,8 @@ from champion.options.pricing import (
     portfolio_greeks,
     strike_for_delta,
 )
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 
 def _synthetic_options_panel(n_days: int = 420, seed: int = 11) -> pd.DataFrame:
@@ -154,12 +153,21 @@ def test_backtest_no_trade_and_cost_drag() -> None:
     comp = compare_strategies(panel, symbol="NIFTY", start=start, end=end)
     assert "IRON_CONDOR" in comp and "LONG_STRADDLE" in comp
     assert net.stats["collateral_cagr"] > net.stats["cagr"]
-    assert _check_early_exit(
-        entry_mtm=-1000.0, pos_mtm=-400.0, take_profit_credit_pct=0.5, stop_loss_credit_mult=2.0
-    ) == "TAKE_PROFIT"
-    assert _check_early_exit(
-        entry_mtm=-1000.0, pos_mtm=-3100.0, take_profit_credit_pct=0.5, stop_loss_credit_mult=2.0
-    ) == "STOP_LOSS"
+    assert (
+        _check_early_exit(
+            entry_mtm=-1000.0, pos_mtm=-400.0, take_profit_credit_pct=0.5, stop_loss_credit_mult=2.0
+        )
+        == "TAKE_PROFIT"
+    )
+    assert (
+        _check_early_exit(
+            entry_mtm=-1000.0,
+            pos_mtm=-3100.0,
+            take_profit_credit_pct=0.5,
+            stop_loss_credit_mult=2.0,
+        )
+        == "STOP_LOSS"
+    )
 
 
 def test_walk_forward_oos_split_and_artifacts(tmp_path) -> None:
@@ -222,6 +230,8 @@ def test_walk_forward_oos_split_and_artifacts(tmp_path) -> None:
     assert r_strat.status_code == 200
     assert "NIFTY" in r_strat.json()["underlyings"]
 
-    r_ana = client.get("/api/v1/options/analysis", params={"symbol": "NIFTY", "models_dir": str(tmp_path)})
+    r_ana = client.get(
+        "/api/v1/options/analysis", params={"symbol": "NIFTY", "models_dir": str(tmp_path)}
+    )
     assert r_ana.status_code == 200
     assert r_ana.json()["metadata"]["latest_call"]["symbol"] == "NIFTY"

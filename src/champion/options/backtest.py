@@ -268,7 +268,9 @@ def simulate_single_trade(
         r_d = float(row_d.get("risk_free_rate", 0.065) or 0.065)
         if not (np.isfinite(spot_d) and np.isfinite(iv_d) and spot_d > 0 and iv_d > 0):
             return None
-        days_held = max((pd.Timestamp(row_d["trade_date"]) - pd.Timestamp(row_in["trade_date"])).days, 1)
+        days_held = max(
+            (pd.Timestamp(row_d["trade_date"]) - pd.Timestamp(row_in["trade_date"])).days, 1
+        )
         t_d = max((dte_days - days_held) / 365.0, 0.0)
         mtm_d = value_legs(legs, spot_d, t_d, r_d, iv_d, lot_size=spec.lot_size)
         reason = _check_early_exit(
@@ -392,13 +394,18 @@ def run_options_backtest(
 
     cash = float(config.initial_capital)
     collateral_cum_interest = 0.0
-    daily_rows: list[dict[str, Any]] = [{
-        "trade_date": pd.Timestamp(work.iloc[0]["trade_date_dt"]),
-        "strategy": config.initial_capital,
-        "strategy_collateral": config.initial_capital,
-        "spot_benchmark": config.initial_capital,
-        "net_delta": 0.0, "net_gamma": 0.0, "net_theta": 0.0, "net_vega": 0.0,
-    }]
+    daily_rows: list[dict[str, Any]] = [
+        {
+            "trade_date": pd.Timestamp(work.iloc[0]["trade_date_dt"]),
+            "strategy": config.initial_capital,
+            "strategy_collateral": config.initial_capital,
+            "spot_benchmark": config.initial_capital,
+            "net_delta": 0.0,
+            "net_gamma": 0.0,
+            "net_theta": 0.0,
+            "net_vega": 0.0,
+        }
+    ]
     trade_rows: list[dict[str, Any]] = []
 
     spot_start = float(work.iloc[0]["spot"])
@@ -414,7 +421,10 @@ def run_options_backtest(
         row_in = work.iloc[entry_idx]
         spot_in = float(row_in["spot"])
         iv_in = float(row_in["iv_proxy"])
-        r_in = float(row_in.get("risk_free_rate", config.risk_free_rate_fallback) or config.risk_free_rate_fallback)
+        r_in = float(
+            row_in.get("risk_free_rate", config.risk_free_rate_fallback)
+            or config.risk_free_rate_fallback
+        )
 
         t_in = config.dte_days / 365.0
         unit_legs = build_strategy_legs(
@@ -434,9 +444,7 @@ def run_options_backtest(
             entry_mtm = 0.0
             entry_fee = 0.0
         else:
-            budget = _scaled_budget(
-                cash, config.risk_budget_pct, iv_in, config.vol_target_annual
-            )
+            budget = _scaled_budget(cash, config.risk_budget_pct, iv_in, config.vol_target_annual)
             lots = min(config.max_lots, int(budget // unit_margin))
             if lots <= 0:
                 legs = []
@@ -465,12 +473,19 @@ def run_options_backtest(
 
         if not legs:
             row_cash = work.iloc[entry_idx]
-            daily_rows.append({
-                "trade_date": pd.Timestamp(row_cash["trade_date_dt"]),
-                "strategy": cash, "strategy_collateral": cash,
-                "spot_benchmark": config.initial_capital * (float(row_cash["spot"]) / spot_start),
-                "net_delta": 0.0, "net_gamma": 0.0, "net_theta": 0.0, "net_vega": 0.0,
-            })
+            daily_rows.append(
+                {
+                    "trade_date": pd.Timestamp(row_cash["trade_date_dt"]),
+                    "strategy": cash,
+                    "strategy_collateral": cash,
+                    "spot_benchmark": config.initial_capital
+                    * (float(row_cash["spot"]) / spot_start),
+                    "net_delta": 0.0,
+                    "net_gamma": 0.0,
+                    "net_theta": 0.0,
+                    "net_vega": 0.0,
+                }
+            )
             idx += 1
             continue
 
@@ -479,8 +494,14 @@ def run_options_backtest(
             row_d = work.iloc[d]
             spot_d = float(row_d["spot"])
             iv_d = float(row_d["iv_proxy"])
-            r_d = float(row_d.get("risk_free_rate", config.risk_free_rate_fallback) or config.risk_free_rate_fallback)
-            days_elapsed = max((pd.Timestamp(row_d["trade_date_dt"]) - pd.Timestamp(row_in["trade_date_dt"])).days, 0)
+            r_d = float(
+                row_d.get("risk_free_rate", config.risk_free_rate_fallback)
+                or config.risk_free_rate_fallback
+            )
+            days_elapsed = max(
+                (pd.Timestamp(row_d["trade_date_dt"]) - pd.Timestamp(row_in["trade_date_dt"])).days,
+                0,
+            )
             t_rem = max((config.dte_days - days_elapsed) / 365.0, 0.0)
 
             if legs:
@@ -511,7 +532,9 @@ def run_options_backtest(
                         strike=leg.strike,
                         qty=leg.qty,
                         target_delta=leg.target_delta,
-                        entry_price=bsm_price(spot_d, leg.strike, t_rem, r_d, iv_d, leg.option_type),
+                        entry_price=bsm_price(
+                            spot_d, leg.strike, t_rem, r_d, iv_d, leg.option_type
+                        ),
                     )
                     for leg in legs
                 ]
@@ -545,7 +568,11 @@ def run_options_backtest(
 
             if daily_rows:
                 pledged_base = max(equity_d - margin * 0.15, 0.0)
-                col_rate = config.collateral_yield_annual if config.collateral_yield_annual > 0 else DEFAULT_COLLATERAL_YIELD
+                col_rate = (
+                    config.collateral_yield_annual
+                    if config.collateral_yield_annual > 0
+                    else DEFAULT_COLLATERAL_YIELD
+                )
                 collateral_cum_interest += pledged_base * (col_rate / TRADING_DAYS)
 
             pure_equity_d = equity_d + (
@@ -628,7 +655,9 @@ def run_options_backtest(
         "Signals use information at t close; trades enter at t+1 close, mark-to-market daily, and honor 50% credit TP / 2x credit SL exits.",
         "Pure strategy metrics isolate options alpha with 0% idle cash return; collateral_cagr reflects pledging free capital in 5.5% LiquidBees/T-Bills.",
     ]
-    return OptionsBacktestResult(config=config, stats=stats, equity=equity_df, trades=trades_df, notes=notes)
+    return OptionsBacktestResult(
+        config=config, stats=stats, equity=equity_df, trades=trades_df, notes=notes
+    )
 
 
 def compare_strategies(
