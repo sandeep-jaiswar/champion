@@ -49,17 +49,10 @@ async def get_options_analysis(
             detail=f"Unsupported symbol '{symbol}'. Choose from {sorted(UNDERLYING_SPECS)}",
         )
 
-    allowed_root = Path("data/models").resolve()
-    requested_base = Path(models_dir).resolve()
-    try:
-        requested_base.relative_to(allowed_root)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="Invalid models_dir; path must be within data/models.",
-        ) from exc
-
-    base = requested_base
+    # Keep artifact access rooted at the application-owned directory. The
+    # legacy hidden query parameter is intentionally ignored so request input
+    # cannot influence filesystem paths.
+    base = Path("data/models").resolve()
     meta_path = base / f"options_{sym.lower()}_metadata.json"
     eq_path = base / f"options_{sym.lower()}_backtest_equity.csv"
 

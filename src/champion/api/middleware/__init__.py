@@ -71,7 +71,7 @@ class CacheMiddleware(BaseHTTPMiddleware):
                     headers=cached_data["headers"],
                     media_type=cached_data["media_type"],
                 )
-        except redis.exceptions.ConnectionError:
+        except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError):
             # If Redis is down, continue without caching
             pass
 
@@ -103,9 +103,14 @@ class CacheMiddleware(BaseHTTPMiddleware):
                     headers=dict(response.headers),
                     media_type=response.media_type,
                 )
-            except redis.exceptions.ConnectionError:
+            except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError):
                 # If Redis is down, return response without caching
-                pass
+                return Response(
+                    content=response_body,
+                    status_code=response.status_code,
+                    headers=dict(response.headers),
+                    media_type=response.media_type,
+                )
 
         return response
 

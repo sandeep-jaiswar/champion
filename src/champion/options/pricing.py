@@ -121,9 +121,12 @@ def bsm_price(
     """European Black-Scholes-Merton option price (zero dividend yield)."""
     if spot <= 0 or strike <= 0:
         return 0.0
-    if t <= 1e-8 or sigma <= 1e-8:
+    if t <= 1e-8:
         intrinsic = max(spot - strike, 0.0) if option_type == "CE" else max(strike - spot, 0.0)
         return float(intrinsic)
+    if sigma <= 1e-8:
+        discounted_strike = strike * math.exp(-r * t)
+        return float(max(spot - discounted_strike, 0.0) if option_type == "CE" else max(discounted_strike - spot, 0.0))
     d1, d2 = _d1_d2(spot, strike, t, r, sigma)
     disc = math.exp(-r * t)
     if option_type == "CE":
@@ -142,7 +145,7 @@ def bsm_greeks(
     """Return price and BSM Greeks (theta per calendar day, vega per 1% IV move)."""
     if spot <= 0 or strike <= 0:
         return {"price": 0.0, "delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
-    if t <= 1e-8 or sigma <= 1e-8:
+    if t <= 1e-8:
         intrinsic = max(spot - strike, 0.0) if option_type == "CE" else max(strike - spot, 0.0)
         delta = (
             (1.0 if spot > strike else 0.0)
@@ -150,6 +153,15 @@ def bsm_greeks(
             else (-1.0 if strike > spot else 0.0)
         )
         return {"price": float(intrinsic), "delta": delta, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
+    if sigma <= 1e-8:
+        discounted_strike = strike * math.exp(-r * t)
+        if option_type == "CE":
+            price = max(spot - discounted_strike, 0.0)
+            delta = 1.0 if spot > discounted_strike else 0.0
+        else:
+            price = max(discounted_strike - spot, 0.0)
+            delta = -1.0 if discounted_strike > spot else 0.0
+        return {"price": float(price), "delta": delta, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
 
     sqrt_t = math.sqrt(t)
     d1, d2 = _d1_d2(spot, strike, t, r, sigma)
@@ -198,15 +210,15 @@ def strike_for_delta(
     strike_step: float = 50.0,
 ) -> float:
     """Solve analytically for the BSM strike matching ``target_delta``, snapped to grid."""
-    t_eff = max(t, 1.0 / 365.0)
-    sigma_eff = max(sigma, 0.05)
+    if spot <= 0 or t <= 0 or sigma <= 0:
+        raise ValueError("spot, time, and volatility must be positive for delta inversion")
     if option_type == "CE":
         p = float(np.clip(target_delta, 0.02, 0.98))
         d1 = float(norm.ppf(p))
     else:
         p = float(np.clip(target_delta + 1.0, 0.02, 0.98))
         d1 = float(norm.ppf(p))
-    strike = spot * math.exp((r + 0.5 * sigma_eff * sigma_eff) * t_eff - d1 * sigma_eff * math.sqrt(t_eff))
+    strike = spot * math.exp((r + 0.5 * sigma * sigma) * t - d1 * sigma * math.sqrt(t))
     return max(strike_step, round_strike(strike, strike_step))
 
 
@@ -225,6 +237,8 @@ def build_strategy_legs(
         raise ValueError(f"Unknown options strategy: {strategy}")
     spec = STRATEGY_SPECS[strategy]
     if not spec.legs or lots <= 0:
+        return []
+    if t <= 0 or sigma <= 0 or spot <= 0:
         return []
 
     legs: list[OptionLeg] = []
@@ -246,6 +260,14 @@ def build_strategy_legs(
                 vega=g["vega"],
             )
         )
+    if len(legs) == 2 and legs[0].option_type == legs[1].option_type:
+        strikes = [leg.strike for leg in legs]
+        if abs(strikes[0] - strikes[1]) < strike_step:
+            return []
+        if strategy in {"BULL_CALL_SPREAD", "BEAR_PUT_SPREAD"} and not strikes[0] < strikes[1]:
+            return []
+        if strategy in {"BULL_PUT_SPREAD", "BEAR_CALL_SPREAD"} and not strikes[0] > strikes[1]:
+            return []
     return legs
 
 

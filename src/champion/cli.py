@@ -738,7 +738,14 @@ def options_call(
         f"(VRP {call['predicted_vrp_pct']:+.2f}%) | Expected {call['hold_days']}d range: "
         f"{call['expected_move_q10_pct']:+.2f}% to {call['expected_move_q90_pct']:+.2f}%"
     )
-    tbl = Table(title="Recommended Legs & Greeks")
+    if call["recommended_strategy"] == "NO_TRADE":
+        title = (
+            "Candidate Legs & Greeks (NO_TRADE; fallback active strategy: "
+            f"{call.get('fallback_active_strategy', 'N/A')})"
+        )
+    else:
+        title = "Recommended Legs & Greeks"
+    tbl = Table(title=title)
     for col in ("Type", "Strike", "Lots", "Target Delta", "Theo Price", "Delta", "Theta/d", "Vega"):
         tbl.add_column(col, justify="right" if col != "Type" else "left")
     for leg in call["legs"]:

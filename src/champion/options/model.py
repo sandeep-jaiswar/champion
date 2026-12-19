@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import numbers
 import json
 import math
 from dataclasses import asdict, dataclass
@@ -88,11 +90,13 @@ def _label_best_strategies(
     *,
     strategies: tuple[str, ...],
     min_edge_rom: float = 0.0025,
+    normalization_source: pd.DataFrame | None = None,
 ) -> pd.Series:
     """Label each row by highest risk-adjusted (z-scored) strategy ROM above ``min_edge_rom``."""
     rom_cols = [f"rom_{s}" for s in strategies]
     mat = payoffs[rom_cols].to_numpy(dtype=np.float64)
-    col_std = np.nanstd(mat, axis=0)
+    source = normalization_source if normalization_source is not None else payoffs
+    col_std = np.nanstd(source[rom_cols].to_numpy(dtype=np.float64), axis=0)
     col_std = np.where(col_std > 1e-6, col_std, 1.0)
     risk_adj = np.clip(mat, -0.35, 0.35) / col_std
 
@@ -198,19 +202,21 @@ class OptionsStrategyModel:
         y_log_rv = np.log(clean["fwd_rv"].to_numpy(dtype=np.float64))
         y_ret = clean["fwd_ret"].to_numpy(dtype=np.float64)
         y_strat = clean["best_strategy"].astype(str).to_numpy()
-
-        self.rv_hgb.fit(X, y_log_rv)
-        self.rv_ridge.fit(X, y_log_rv)
-        self.q10_hgb.fit(X, y_ret)
-        self.q90_hgb.fit(X, y_ret)
-
         if len(np.unique(y_strat)) < 2:
             raise ValueError("Need at least 2 strategy classes to train meta-classifier")
-        self.cls_hgb.fit(X, y_strat)
-        self.cls_logreg.fit(X, y_strat)
-        self.classes_ = [str(c) for c in self.cls_hgb.classes_]
 
-        self.rom_models = {}
+        # Fit a complete replacement bundle before touching the active model.
+        rv_hgb, rv_ridge = copy.deepcopy(self.rv_hgb), copy.deepcopy(self.rv_ridge)
+        q10_hgb, q90_hgb = copy.deepcopy(self.q10_hgb), copy.deepcopy(self.q90_hgb)
+        cls_hgb, cls_logreg = copy.deepcopy(self.cls_hgb), copy.deepcopy(self.cls_logreg)
+        rv_hgb.fit(X, y_log_rv)
+        rv_ridge.fit(X, y_log_rv)
+        q10_hgb.fit(X, y_ret)
+        q90_hgb.fit(X, y_ret)
+        cls_hgb.fit(X, y_strat)
+        cls_logreg.fit(X, y_strat)
+
+        rom_models: dict[str, Pipeline] = {}
         for strat in self.config.active_strategies:
             col = f"rom_{strat}"
             if col not in clean.columns:
@@ -227,8 +233,13 @@ class OptionsStrategyModel:
                 ]
             )
             pipe.fit(X[valid.to_numpy()], y_rom)
-            self.rom_models[strat] = pipe
+            rom_models[strat] = pipe
 
+        self.rv_hgb, self.rv_ridge = rv_hgb, rv_ridge
+        self.q10_hgb, self.q90_hgb = q10_hgb, q90_hgb
+        self.cls_hgb, self.cls_logreg = cls_hgb, cls_logreg
+        self.classes_ = [str(c) for c in cls_hgb.classes_]
+        self.rom_models = rom_models
         self.is_fitted = True
         return self
 
@@ -401,7 +412,7 @@ def score_options_walk_forward(
     costs: IndiaOptionsCosts | None = None,
     labeled_panel: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, OptionsStrategyModel, dict[str, float]]:
-    """Leak-free walk-forward scoring with strict purge gap (>= hold_days + 1)."""
+    """Leak-free walk-forward scoring purged through each target's realization date."""
     cfg = config or OptionsMLConfig()
     labeled = (
         labeled_panel.copy()
@@ -417,17 +428,23 @@ def score_options_walk_forward(
             f"Need > {cfg.min_train_days + cfg.hold_days + 5} rows for walk-forward, got {len(labeled)}"
         )
 
-    purge_gap = cfg.hold_days + 1
+    labeled["exit_date_dt"] = pd.to_datetime(labeled["exit_date"], errors="coerce")
     preds_parts: list[pd.DataFrame] = []
     model: OptionsStrategyModel | None = None
 
     for start_pred in range(cfg.min_train_days, len(labeled), cfg.refit_every_days):
         end_pred = min(start_pred + cfg.refit_every_days, len(labeled))
-        cutoff_idx = max(0, start_pred - purge_gap)
-        start_idx = max(0, cutoff_idx - cfg.rolling_train_days)
-        train_slice = labeled.iloc[start_idx:cutoff_idx]
-        if len(train_slice.dropna(subset=["fwd_rv", "best_strategy"])) >= 80:
-            model = OptionsStrategyModel(cfg).fit(train_slice)
+        prediction_date = pd.Timestamp(labeled.iloc[start_pred]["trade_date"])
+        eligible = labeled[labeled["exit_date_dt"] < prediction_date]
+        train_slice = eligible.tail(cfg.rolling_train_days).copy()
+        train_slice = train_slice.dropna(subset=["fwd_rv", "fwd_ret"])
+        if len(train_slice) >= 80:
+            train_slice["best_strategy"] = _label_best_strategies(
+                train_slice, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+                normalization_source=train_slice,
+            )
+            if train_slice["best_strategy"].nunique() >= 2:
+                model = OptionsStrategyModel(cfg).fit(train_slice)
 
         if model is None or not model.is_fitted:
             continue
@@ -442,8 +459,11 @@ def score_options_walk_forward(
     rv_metrics = _rv_forecast_metrics(scored)
 
     # Fit final production model on latest rolling window of labeled dates
-    prod_labeled = labeled.dropna(subset=["fwd_rv", "fwd_ret", "best_strategy"]).tail(
-        cfg.rolling_train_days
+    prod_labeled = labeled[labeled["exit_date_dt"] < pd.Timestamp(labeled.iloc[-1]["trade_date"])]
+    prod_labeled = prod_labeled.dropna(subset=["fwd_rv", "fwd_ret"]).tail(cfg.rolling_train_days).copy()
+    prod_labeled["best_strategy"] = _label_best_strategies(
+        prod_labeled, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+        normalization_source=prod_labeled,
     )
     final_model = OptionsStrategyModel(cfg).fit(prod_labeled)
     return scored, final_model, rv_metrics
@@ -468,13 +488,18 @@ def train_and_evaluate_options_split(
     )
     labeled["trade_date_dt"] = pd.to_datetime(labeled["trade_date"]).dt.date
 
-    purge_gap = cfg.hold_days + 1
+    labeled["exit_date_dt"] = pd.to_datetime(labeled["exit_date"], errors="coerce")
     train_pool = labeled[labeled["trade_date_dt"] <= train_end].dropna(
-        subset=["fwd_rv", "fwd_ret", "best_strategy"]
+        subset=["fwd_rv", "fwd_ret"]
     )
-    if len(train_pool) <= purge_gap + 80:
+    train_pool = train_pool[train_pool["exit_date_dt"].dt.date <= train_end]
+    if len(train_pool) <= 80:
         raise ValueError(f"Insufficient training rows before {train_end}: {len(train_pool)}")
-    train_df = train_pool.iloc[:-purge_gap]
+    train_df = train_pool.copy()
+    train_df["best_strategy"] = _label_best_strategies(
+        train_df, strategies=cfg.active_strategies, min_edge_rom=cfg.min_edge_rom,
+        normalization_source=train_df,
+    )
 
     oos_df = labeled[labeled["trade_date_dt"] > train_end].copy()
     if len(oos_df) < cfg.hold_days + 10:
@@ -578,7 +603,8 @@ def generate_latest_strategic_calls(
         lots=1,
     )
     unit_margin = margin_requirement(display_strat, unit_legs, spot, lot_size=spec.lot_size)
-    lots = max(1, int((capital * risk_budget_pct) // max(unit_margin, 1.0))) if unit_margin > 0 else 1
+    lots = int((capital * risk_budget_pct) // unit_margin) if unit_margin > 0 else 0
+    display_lots = max(lots, 1)
     legs = build_strategy_legs(
         display_strat,
         spot,
@@ -586,11 +612,11 @@ def generate_latest_strategic_calls(
         r_now,
         iv_now,
         strike_step=spec.strike_step,
-        lots=lots,
+        lots=display_lots,
     )
-    margin = margin_requirement(display_strat, legs, spot, lot_size=spec.lot_size)
+    margin = unit_margin * lots
     greeks = portfolio_greeks(legs, spot, t_exp, r_now, iv_now, lot_size=spec.lot_size)
-    est_cost = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False)
+    est_cost = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False) if lots > 0 else 0.0
 
     return {
         "symbol": symbol.upper(),
@@ -704,7 +730,19 @@ def save_options_artifacts(
             },
         }
 
-    meta_path.write_text(json.dumps(metadata, indent=2, default=str), encoding="utf-8")
+    def json_safe(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {str(k): json_safe(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [json_safe(v) for v in value]
+        if isinstance(value, numbers.Real) and not math.isfinite(float(value)):
+            return None
+        return value
+
+    meta_path.write_text(
+        json.dumps(json_safe(metadata), indent=2, default=str, allow_nan=False),
+        encoding="utf-8",
+    )
     return {
         "model": model_path,
         "metadata": meta_path,

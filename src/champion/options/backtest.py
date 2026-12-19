@@ -186,7 +186,7 @@ def simulate_single_trade(
     match live backtest execution identically.
     """
     entry_idx = signal_idx + 1
-    max_exit_idx = entry_idx + hold_days
+    max_exit_idx = entry_idx + min(hold_days, dte_days)
     if max_exit_idx >= len(panel):
         return None
 
@@ -232,7 +232,9 @@ def simulate_single_trade(
         return None
 
     budget = _scaled_budget(capital, risk_budget_pct, iv_in, vol_target_annual)
-    lots = min(max_lots, max(1, int(budget // unit_margin)))
+    lots = min(max_lots, int(budget // unit_margin))
+    if lots <= 0:
+        return None
     legs = [
         OptionLeg(
             option_type=leg.option_type,
@@ -358,7 +360,10 @@ def build_strategy_payoff_table(
             )
             rec[f"rom_{strat}"] = sim["rom"] if sim is not None else np.nan
         rows.append(rec)
-    return pd.DataFrame(rows)
+    columns = ["signal_idx", "trade_date", "entry_date", "exit_date"] + [
+        f"rom_{strategy}" for strategy in strategies
+    ]
+    return pd.DataFrame(rows, columns=columns)
 
 
 def run_options_backtest(
@@ -387,7 +392,13 @@ def run_options_backtest(
 
     cash = float(config.initial_capital)
     collateral_cum_interest = 0.0
-    daily_rows: list[dict[str, Any]] = []
+    daily_rows: list[dict[str, Any]] = [{
+        "trade_date": pd.Timestamp(work.iloc[0]["trade_date_dt"]),
+        "strategy": config.initial_capital,
+        "strategy_collateral": config.initial_capital,
+        "spot_benchmark": config.initial_capital,
+        "net_delta": 0.0, "net_gamma": 0.0, "net_theta": 0.0, "net_vega": 0.0,
+    }]
     trade_rows: list[dict[str, Any]] = []
 
     spot_start = float(work.iloc[0]["spot"])
@@ -399,7 +410,7 @@ def run_options_backtest(
             strat = "NO_TRADE"
 
         entry_idx = idx + 1
-        max_exit_idx = min(entry_idx + config.hold_days, len(work) - 1)
+        max_exit_idx = min(entry_idx + min(config.hold_days, config.dte_days), len(work) - 1)
         row_in = work.iloc[entry_idx]
         spot_in = float(row_in["spot"])
         iv_in = float(row_in["iv_proxy"])
@@ -426,25 +437,42 @@ def run_options_backtest(
             budget = _scaled_budget(
                 cash, config.risk_budget_pct, iv_in, config.vol_target_annual
             )
-            lots = min(config.max_lots, max(1, int(budget // unit_margin)))
-            legs = [
-                OptionLeg(
-                    option_type=leg.option_type,
-                    strike=leg.strike,
-                    qty=leg.qty * lots,
-                    target_delta=leg.target_delta,
-                    entry_price=leg.entry_price,
-                    delta=leg.delta,
-                    gamma=leg.gamma,
-                    theta=leg.theta,
-                    vega=leg.vega,
-                )
-                for leg in unit_legs
-            ]
-            margin = unit_margin * lots
-            entry_mtm = sum(leg.qty * leg.entry_price * spec.lot_size for leg in legs)
-            entry_fee = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False)
-            cash -= entry_mtm + entry_fee
+            lots = min(config.max_lots, int(budget // unit_margin))
+            if lots <= 0:
+                legs = []
+                margin = 0.0
+                entry_mtm = 0.0
+                entry_fee = 0.0
+            else:
+                legs = [
+                    OptionLeg(
+                        option_type=leg.option_type,
+                        strike=leg.strike,
+                        qty=leg.qty * lots,
+                        target_delta=leg.target_delta,
+                        entry_price=leg.entry_price,
+                        delta=leg.delta,
+                        gamma=leg.gamma,
+                        theta=leg.theta,
+                        vega=leg.vega,
+                    )
+                    for leg in unit_legs
+                ]
+                margin = unit_margin * lots
+                entry_mtm = sum(leg.qty * leg.entry_price * spec.lot_size for leg in legs)
+                entry_fee = costs.legs_fee(legs, lot_size=spec.lot_size, is_exit=False)
+                cash -= entry_mtm + entry_fee
+
+        if not legs:
+            row_cash = work.iloc[entry_idx]
+            daily_rows.append({
+                "trade_date": pd.Timestamp(row_cash["trade_date_dt"]),
+                "strategy": cash, "strategy_collateral": cash,
+                "spot_benchmark": config.initial_capital * (float(row_cash["spot"]) / spot_start),
+                "net_delta": 0.0, "net_gamma": 0.0, "net_theta": 0.0, "net_vega": 0.0,
+            })
+            idx += 1
+            continue
 
         actual_exit_idx = max_exit_idx
         for d in range(entry_idx, max_exit_idx + 1):
@@ -511,6 +539,7 @@ def run_options_backtest(
                 )
                 equity_d = cash
                 actual_exit_idx = d
+                greeks = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
             else:
                 equity_d = cash + pos_mtm
 

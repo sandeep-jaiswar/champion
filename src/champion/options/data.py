@@ -150,6 +150,8 @@ def _read_macro_pivot(data_dir: Path) -> pd.DataFrame:
     pdf["trade_date"] = pd.to_datetime(pdf["indicator_date"], errors="coerce")
     pdf["value"] = pd.to_numeric(pdf["value"], errors="coerce")
     pdf = pdf.dropna(subset=["trade_date", "value"])
+    cpi_mask = pdf["indicator_code"].eq("CPI_INFLATION_YOY")
+    pdf.loc[cpi_mask, "trade_date"] += pd.offsets.MonthBegin(1)
     piv = (
         pdf.sort_values("trade_date")
         .drop_duplicates(subset=["trade_date", "indicator_code"], keep="last")
@@ -209,7 +211,13 @@ def _read_delivery_breadth(data_dir: Path) -> pd.DataFrame:
 
     if not rows:
         return pd.DataFrame(columns=["trade_date", "breadth_adv_pct", "median_deliv_pct"])
-    return pd.DataFrame(rows).sort_values("trade_date").reset_index(drop=True)
+    return (
+        pd.DataFrame(rows)
+        .groupby("trade_date", as_index=False)
+        .agg({"breadth_adv_pct": "mean", "median_deliv_pct": "median"})
+        .sort_values("trade_date")
+        .reset_index(drop=True)
+    )
 
 
 def _rsi(series: pd.Series, period: int = 14) -> pd.Series:
@@ -217,7 +225,11 @@ def _rsi(series: pd.Series, period: int = 14) -> pd.Series:
     gain = delta.clip(lower=0.0).rolling(period, min_periods=period).mean()
     loss = (-delta.clip(upper=0.0)).rolling(period, min_periods=period).mean()
     rs = gain / loss.replace(0.0, np.nan)
-    return 100.0 - (100.0 / (1.0 + rs))
+    result = 100.0 - (100.0 / (1.0 + rs))
+    rising = (gain > 0) & (loss == 0)
+    flat = (gain == 0) & (loss == 0)
+    result = result.mask(rising, 100.0).mask(flat, 50.0)
+    return result
 
 
 def build_options_panel_from_frames(
@@ -327,7 +339,11 @@ def build_options_panel_from_frames(
     if macro_df is not None and not macro_df.empty and "trade_date" in macro_df.columns:
         m = macro_df.sort_values("trade_date").copy()
         m["trade_date"] = pd.to_datetime(m["trade_date"])
-        df = pd.merge_asof(df.sort_values("trade_date"), m, on="trade_date", direction="backward")
+        df = df.sort_values("trade_date").reset_index(drop=True)
+        for col in ("GSEC_10Y_YIELD", "INTERBANK_CALL_RATE", "USD_INR_EXCHANGE_RATE", "CPI_INFLATION_YOY"):
+            if col in m.columns:
+                series = m[["trade_date", col]].dropna(subset=[col]).drop_duplicates("trade_date", keep="last")
+                df = pd.merge_asof(df, series.sort_values("trade_date"), on="trade_date", direction="backward")
         gsec_col = df["GSEC_10Y_YIELD"] if "GSEC_10Y_YIELD" in df.columns else pd.Series(np.nan, index=df.index)
         call_col = df["INTERBANK_CALL_RATE"] if "INTERBANK_CALL_RATE" in df.columns else pd.Series(np.nan, index=df.index)
         fx_col = df["USD_INR_EXCHANGE_RATE"] if "USD_INR_EXCHANGE_RATE" in df.columns else pd.Series(np.nan, index=df.index)
@@ -344,6 +360,9 @@ def build_options_panel_from_frames(
     if breadth_df is not None and not breadth_df.empty:
         b = breadth_df.sort_values("trade_date").copy()
         b["trade_date"] = pd.to_datetime(b["trade_date"])
+        b = b.groupby("trade_date", as_index=False)[["breadth_adv_pct", "median_deliv_pct"]].mean()
+        if b["trade_date"].duplicated().any():
+            raise ValueError("breadth_df must contain at most one row per trade_date")
         df = df.merge(b[["trade_date", "breadth_adv_pct", "median_deliv_pct"]], on="trade_date", how="left")
     else:
         df["breadth_adv_pct"] = np.nan

@@ -161,6 +161,8 @@ export default function OptionsAnalyticsPage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setData(null);
+    setError(null);
     fetch(`/api/options?symbol=${encodeURIComponent(symbol)}`)
       .then((r) => r.json())
       .then((json) => {
@@ -203,6 +205,7 @@ export default function OptionsAnalyticsPage() {
   );
 
   const handleExportTrades = () => {
+    if (loading || data?.symbol !== symbol) return;
     const trades = data?.metadata?.recent_trades ?? [];
     if (!trades.length) return;
     downloadCSV(
@@ -256,7 +259,7 @@ export default function OptionsAnalyticsPage() {
             size="sm"
             variant="bordered"
             onClick={handleExportTrades}
-            disabled={!data?.metadata?.recent_trades?.length}
+            disabled={loading || data?.symbol !== symbol || !data?.metadata?.recent_trades?.length}
             className="font-label-ticker"
           >
             EXPORT TRADES
@@ -334,7 +337,7 @@ export default function OptionsAnalyticsPage() {
                   <div className="bg-surface-container border border-outline-variant/40 rounded p-2">
                     <div className="font-label-micro text-on-surface-variant">{call.hold_days}D QUANTILE RANGE</div>
                     <div className="font-mono text-sm font-semibold">
-                      {call.expected_move_q10_pct.toFixed(2)}% .. +{call.expected_move_q90_pct.toFixed(2)}%
+                      {call.expected_move_q10_pct.toFixed(2)}% .. {call.expected_move_q90_pct >= 0 ? "+" : ""}{call.expected_move_q90_pct.toFixed(2)}%
                     </div>
                     <div className="font-label-micro text-on-surface-variant">Q10–Q90 EXPECTED</div>
                   </div>

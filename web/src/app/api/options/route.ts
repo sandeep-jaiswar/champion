@@ -15,6 +15,7 @@ async function resolveModelsDir(): Promise<string> {
   for (const dir of candidates) {
     try {
       await fs.access(dir);
+      await fs.access(path.join(dir, "options_nifty_metadata.json"));
       return dir;
     } catch {
       // try next candidate
