@@ -8,6 +8,9 @@ from datetime import date
 import joblib
 import numpy as np
 import pandas as pd
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from champion.api.routers.options import router as options_router
 from champion.options.backtest import (
     OptionsBacktestConfig,
@@ -33,8 +36,6 @@ from champion.options.pricing import (
     portfolio_greeks,
     strike_for_delta,
 )
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 
 def _synthetic_options_panel(n_days: int = 420, seed: int = 11) -> pd.DataFrame:

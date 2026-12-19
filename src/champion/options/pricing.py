@@ -264,9 +264,9 @@ def build_strategy_legs(
         strikes = [leg.strike for leg in legs]
         if abs(strikes[0] - strikes[1]) < strike_step:
             return []
-        if strategy in {"BULL_CALL_SPREAD", "BEAR_PUT_SPREAD"} and not strikes[0] < strikes[1]:
+        if strategy in {"BULL_CALL_SPREAD", "BEAR_CALL_SPREAD"} and not strikes[0] < strikes[1]:
             return []
-        if strategy in {"BULL_PUT_SPREAD", "BEAR_CALL_SPREAD"} and not strikes[0] > strikes[1]:
+        if strategy in {"BEAR_PUT_SPREAD", "BULL_PUT_SPREAD"} and not strikes[0] > strikes[1]:
             return []
     return legs
 

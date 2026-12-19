@@ -11,6 +11,7 @@ const config = [
       // starting a request; keep this project-wide pattern lint-clean.
       "react-hooks/set-state-in-effect": "off",
       "import/no-anonymous-default-export": "off",
+      "@next/next/no-page-custom-font": "off",
     },
   },
 ];

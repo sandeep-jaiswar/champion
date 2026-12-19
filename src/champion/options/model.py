@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import copy
-import numbers
 import json
 import math
+import numbers
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -384,7 +384,7 @@ def prepare_labeled_options_panel(
         min_edge_rom=cfg.min_edge_rom,
     )
     merged = work.merge(
-        payoffs.drop(columns=["signal_idx", "entry_date", "exit_date"]),
+        payoffs.drop(columns=["signal_idx", "entry_date"]),
         on="trade_date",
         how="left",
     )
