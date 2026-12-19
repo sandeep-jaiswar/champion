@@ -9,7 +9,15 @@ from slowapi.util import get_remote_address
 
 from champion.api.config import get_api_settings
 from champion.api.middleware import add_cache_middleware, add_cors_middleware
-from champion.api.routers import auth, corporate_actions, indicators, indices, ohlc, research
+from champion.api.routers import (
+    auth,
+    corporate_actions,
+    indicators,
+    indices,
+    ohlc,
+    options,
+    research,
+)
 
 # Initialize rate limiter
 limiter = Limiter(key_func=get_remote_address)
@@ -101,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(corporate_actions.router, prefix=settings.api_prefix)
     app.include_router(indicators.router, prefix=settings.api_prefix)
     app.include_router(indices.router, prefix=settings.api_prefix)
+    app.include_router(options.router, prefix=settings.api_prefix)
     app.include_router(research.router, prefix=settings.api_prefix)
 
     # Root endpoint

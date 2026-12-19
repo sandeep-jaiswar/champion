@@ -69,6 +69,12 @@ app.add_typer(api_app, name="api")
 research_app = typer.Typer(help="Governed read-only research tools")
 app.add_typer(research_app, name="research")
 
+options_app = typer.Typer(
+    help="Strategic options analysis, backtesting, and walk-forward ML models",
+    no_args_is_help=True,
+)
+app.add_typer(options_app, name="options")
+
 
 @research_app.command("note")
 def research_note(
@@ -398,7 +404,9 @@ def research_train(
     )
     costs = IndiaDeliveryCosts()
 
-    typer.echo(f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})...")
+    typer.echo(
+        f"Running strict train/test split (train <= {train_end_dt}, test > {train_end_dt})..."
+    )
     split_report = train_and_evaluate_split(
         history, prices.adjusted_wide, train_end=train_end_dt, top_n=top_n, hold_buffer=hold_buffer
     )
@@ -491,6 +499,309 @@ def research_train(
             run_name=f"ml_alpha-wf-{start_dt}-{end_dt}",
         )
         typer.echo(f"MLflow runs recorded at {uri}: OOS={oos_run_id}, WF={wf_run_id}")
+
+
+@options_app.command("backtest")
+def options_backtest(
+    symbol: str = typer.Option("NIFTY", help="Underlying index: NIFTY | BANKNIFTY"),
+    strategy: str = typer.Option(
+        "ALL", help="ALL (compare every structure) | IRON_CONDOR | BULL_PUT_SPREAD | etc."
+    ),
+    start: str = typer.Option("2018-01-01", help="Backtest start date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="Backtest end date (default: latest lake date)"),
+    hold_days: int = typer.Option(5, help="Holding period in trading days (e.g. 5 = weekly)"),
+    dte_days: int = typer.Option(21, help="Contract DTE in calendar days at entry"),
+    data_dir: str = typer.Option("data/lake", help="Local data lake directory"),
+    no_breadth: bool = typer.Option(False, help="Skip delivery breadth scan for faster load"),
+):
+    """Run Stage-1 BSM options strategy backtests on the local lake (India VIX + macro + spot)."""
+    from champion.options.backtest import (
+        OptionsBacktestConfig,
+        compare_strategies,
+        run_options_backtest,
+    )
+    from champion.options.data import load_options_market_panel
+
+    start_dt = validate_date_format(start)
+    end_dt = validate_date_format(end) if end else date(2026, 12, 31)
+    panel = load_options_market_panel(
+        symbol=symbol,
+        data_dir=Path(data_dir),
+        horizon_days=hold_days,
+        include_breadth=not no_breadth,
+    )
+    end_dt = min(end_dt, panel["trade_date"].max()) if not panel.empty else end_dt
+
+    pct = lambda v: f"{v * 100:,.1f}%"  # noqa: E731
+    if strategy.upper() == "ALL":
+        results = compare_strategies(
+            panel,
+            symbol=symbol,
+            start=start_dt,
+            end=end_dt,
+            hold_days=hold_days,
+            dte_days=dte_days,
+        )
+        table = Table(
+            title=f"Options Strategy Comparison: {symbol.upper()} ({start_dt} to {end_dt})"
+        )
+        for col in (
+            "Strategy",
+            "CAGR",
+            "Collat+5.5%",
+            "Sharpe",
+            "Max DD",
+            "Win Rate",
+            "PF",
+            "Trades",
+        ):
+            table.add_column(col, justify="left" if col == "Strategy" else "right")
+        for s_name, st in results.items():
+            table.add_row(
+                s_name,
+                pct(st["cagr"]),
+                pct(st["collateral_cagr"]),
+                f"{st['sharpe']:.2f}",
+                pct(st["max_drawdown"]),
+                pct(st["win_rate"]),
+                f"{st['profit_factor']:.2f}",
+                f"{int(st['n_trades'])}",
+            )
+        Console().print(table)
+    else:
+        cfg = OptionsBacktestConfig(
+            symbol=symbol,
+            strategy=strategy.upper(),
+            start=start_dt,
+            end=end_dt,
+            hold_days=hold_days,
+            dte_days=dte_days,
+        )
+        res = run_options_backtest(panel, cfg)
+        st = res.stats
+        typer.echo(
+            f"{symbol.upper()} {strategy.upper()} ({start_dt} to {end_dt}): "
+            f"CAGR {pct(st['cagr'])} | Sharpe {st['sharpe']:.2f} | Max DD {pct(st['max_drawdown'])} | "
+            f"Win {pct(st['win_rate'])} | Trades {int(st['n_trades'])}"
+        )
+
+
+@options_app.command("train")
+def options_train(
+    symbol: str = typer.Option("NIFTY", help="Underlying index: NIFTY | BANKNIFTY"),
+    start: str = typer.Option("2017-06-01", help="Panel start date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="Panel end date (default: latest lake date)"),
+    train_end: str = typer.Option("2021-12-31", help="Cutoff date for strict OOS split"),
+    hold_days: int = typer.Option(5, help="Option holding horizon in trading days"),
+    dte_days: int = typer.Option(21, help="Contract DTE in calendar days at entry"),
+    include_debit: bool = typer.Option(
+        False, help="Include debit spreads & long straddles in meta-model menu"
+    ),
+    data_dir: str = typer.Option("data/lake", help="Local data lake directory"),
+    out_dir: str = typer.Option("data/models", help="Output directory for model artifacts"),
+    no_mlflow: bool = typer.Option(False, help="Skip MLflow experiment logging"),
+    no_breadth: bool = typer.Option(False, help="Skip delivery breadth scan"),
+):
+    """Train walk-forward volatility & strategic options call model and save artifacts."""
+    import pandas as pd
+
+    from champion.options.backtest import OptionsBacktestConfig, run_options_backtest
+    from champion.options.data import load_options_market_panel
+    from champion.options.model import (
+        ALL_ACTIVE_STRATEGIES,
+        CREDIT_VRP_STRATEGIES,
+        OptionsMLConfig,
+        generate_latest_strategic_calls,
+        prepare_labeled_options_panel,
+        save_options_artifacts,
+        score_options_walk_forward,
+        train_and_evaluate_options_split,
+    )
+
+    start_dt = validate_date_format(start)
+    train_end_dt = validate_date_format(train_end)
+    panel = load_options_market_panel(
+        symbol=symbol,
+        data_dir=Path(data_dir),
+        horizon_days=hold_days,
+        include_breadth=not no_breadth,
+    )
+    panel = panel[panel["trade_date"] >= start_dt].reset_index(drop=True)
+    if end:
+        end_dt = validate_date_format(end)
+        panel = panel[panel["trade_date"] <= end_dt].reset_index(drop=True)
+    end_dt = panel["trade_date"].max()
+
+    ml_cfg = OptionsMLConfig(
+        hold_days=hold_days,
+        dte_days=dte_days,
+        active_strategies=ALL_ACTIVE_STRATEGIES if include_debit else CREDIT_VRP_STRATEGIES,
+    )
+    typer.echo(
+        f"Preparing payoff labels & running strict OOS options split for {symbol.upper()} (train <= {train_end_dt})..."
+    )
+    labeled_panel = prepare_labeled_options_panel(panel, symbol=symbol, config=ml_cfg)
+    split_report = train_and_evaluate_options_split(
+        panel, symbol=symbol, train_end=train_end_dt, config=ml_cfg, labeled_panel=labeled_panel
+    )
+
+    pct = lambda v: f"{v * 100:,.1f}%"  # noqa: E731
+    oos_tbl = Table(
+        title=f"OOS Options Comparison: {symbol.upper()} ({split_report['oos_dates'][0]} to {split_report['oos_dates'][1]})"
+    )
+    for col in ("Strategy", "CAGR", "Collat+5.5%", "Sharpe", "Max DD", "Win Rate", "PF"):
+        oos_tbl.add_column(col, justify="left" if col == "Strategy" else "right")
+    for s_name, st in split_report["comparison"].items():
+        oos_tbl.add_row(
+            s_name,
+            pct(st["cagr"]),
+            pct(st["collateral_cagr"]),
+            f"{st['sharpe']:.2f}",
+            pct(st["max_drawdown"]),
+            pct(st["win_rate"]),
+            f"{st['profit_factor']:.2f}",
+        )
+    Console().print(oos_tbl)
+
+    typer.echo("Running full walk-forward options scoring & fitting production model...")
+    scored, prod_model, wf_rv = score_options_walk_forward(
+        panel, symbol=symbol, config=ml_cfg, labeled_panel=labeled_panel
+    )
+    signals = pd.Series(
+        scored["recommended_strategy"].values,
+        index=pd.to_datetime(scored["trade_date"]).dt.date,
+    )
+    wf_start = scored.dropna(subset=["recommended_strategy"])["trade_date"].min()
+    wf_cfg = OptionsBacktestConfig(
+        symbol=symbol,
+        strategy="ML_META",
+        start=wf_start,
+        end=end_dt,
+        hold_days=hold_days,
+        dte_days=dte_days,
+    )
+    wf_result = run_options_backtest(scored, wf_cfg, signals=signals)
+    latest_call = generate_latest_strategic_calls(prod_model, panel, symbol=symbol)
+    artifacts = save_options_artifacts(
+        prod_model,
+        symbol=symbol,
+        walk_forward_result=wf_result,
+        walk_forward_rv=wf_rv,
+        latest_call=latest_call,
+        split_report=split_report,
+        out_dir=Path(out_dir),
+    )
+    typer.echo(
+        f"Latest Call [{latest_call['symbol']} @ {latest_call['as_of']}]: "
+        f"{latest_call['recommended_strategy']} (conf={pct(latest_call['confidence'])}, "
+        f"IV={latest_call['iv_proxy_pct']:.2f}%, pred_RV={latest_call['predicted_rv_pct']:.2f}%, "
+        f"VRP={latest_call['predicted_vrp_pct']:+.2f}%)"
+    )
+    typer.echo(f"Saved artifacts to {out_dir}/ ({artifacts['metadata'].name})")
+
+    if not no_mlflow:
+        from champion.ml.tracking import MLflowTracker
+
+        tracker = MLflowTracker(experiment_name="champion-options-models")
+        with tracker.start_run(run_name=f"options-{symbol.lower()}-{start_dt}-{end_dt}"):
+            tracker.log_params(
+                {
+                    "symbol": symbol.upper(),
+                    "hold_days": hold_days,
+                    "dte_days": dte_days,
+                    "train_end": str(train_end_dt),
+                }
+            )
+            tracker.log_metrics(
+                {
+                    "wf_cagr": wf_result.stats["cagr"],
+                    "wf_sharpe": wf_result.stats["sharpe"],
+                    "wf_max_drawdown": wf_result.stats["max_drawdown"],
+                    "wf_win_rate": wf_result.stats["win_rate"],
+                    "wf_rv_spearman": wf_rv["rv_spearman"],
+                    "oos_ml_cagr": split_report["comparison"]["ML_META"]["cagr"],
+                    "oos_ml_sharpe": split_report["comparison"]["ML_META"]["sharpe"],
+                }
+            )
+
+
+@options_app.command("call")
+def options_call(
+    symbol: str = typer.Option("NIFTY", help="Underlying index: NIFTY | BANKNIFTY"),
+    models_dir: str = typer.Option(
+        "data/models", help="Directory containing saved options artifacts"
+    ),
+):
+    """Display the latest saved strategic options call, legs, and Greeks."""
+    import json
+
+    meta_path = Path(models_dir) / f"options_{symbol.lower()}_metadata.json"
+    if not meta_path.exists():
+        typer.secho(
+            f"No saved options model found at {meta_path}. Run `champion options train --symbol {symbol}` first.",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(1)
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    call = meta["latest_call"]
+    typer.echo(
+        f"\n{call['symbol']} Strategic Call (as of {call['as_of']}) | Spot {call['spot']:,.2f} | "
+        f"Strategy: {call['recommended_strategy']} ({call['strategy_direction']}, {call['strategy_vol_bias']}) | "
+        f"Confidence: {call['confidence'] * 100:.1f}%"
+    )
+    typer.echo(
+        f"IV {call['iv_proxy_pct']:.2f}% vs Pred RV {call['predicted_rv_pct']:.2f}% "
+        f"(VRP {call['predicted_vrp_pct']:+.2f}%) | Expected {call['hold_days']}d range: "
+        f"{call['expected_move_q10_pct']:+.2f}% to {call['expected_move_q90_pct']:+.2f}%"
+    )
+    if call["recommended_strategy"] == "NO_TRADE":
+        title = (
+            "Candidate Legs & Greeks (NO_TRADE; fallback active strategy: "
+            f"{call.get('fallback_active_strategy', 'N/A')})"
+        )
+    else:
+        title = "Recommended Legs & Greeks"
+    tbl = Table(title=title)
+    for col in ("Type", "Strike", "Lots", "Target Delta", "Theo Price", "Delta", "Theta/d", "Vega"):
+        tbl.add_column(col, justify="right" if col != "Type" else "left")
+    for leg in call["legs"]:
+        tbl.add_row(
+            leg["option_type"],
+            f"{leg['strike']:,.0f}",
+            f"{leg['qty_lots']:+d}",
+            f"{leg['target_delta']:+.2f}",
+            f"{leg['theoretical_price']:,.2f}",
+            f"{leg['delta']:+.3f}",
+            f"{leg['theta']:+.2f}",
+            f"{leg['vega']:+.2f}",
+        )
+    Console().print(tbl)
+
+
+@options_app.command("backfill-fo")
+def options_backfill_fo(
+    start: str = typer.Option("2022-01-01", help="Start date (YYYY-MM-DD)"),
+    end: str | None = typer.Option(None, help="End date (default: today)"),
+    datasets: str = typer.Option(
+        "participant_oi,mwpl,daily_volatility,bhav_copy_fo_legacy",
+        help="Comma-separated financeindia F&O datasets to backfill into bronze",
+    ),
+    data_dir: str = typer.Option("data/lake", help="Lake directory"),
+):
+    """Backfill F&O participant OI, MWPL, daily volatility, and F&O bhavcopy via financeindia."""
+    from champion.providers.financeindia_provider import FinanceIndiaProvider
+
+    start_dt = validate_date_format(start)
+    end_dt = validate_date_format(end) if end else date.today()
+    provider = FinanceIndiaProvider(base_dir=Path(data_dir))
+    for ds_name in [d.strip() for d in datasets.split(",") if d.strip()]:
+        typer.echo(f"Backfilling {ds_name} ({start_dt} to {end_dt})...")
+        summary = provider.backfill(ds_name, start_dt, end_dt)
+        typer.echo(
+            f"  {ds_name}: written={summary.written}, exists={summary.exists}, "
+            f"no_data={summary.no_data}, failed={len(summary.failed)}"
+        )
 
 
 # Rich console for better output
