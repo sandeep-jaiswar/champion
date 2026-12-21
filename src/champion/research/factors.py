@@ -75,16 +75,18 @@ def price_factors(
 
         # Risk-adjusted momentum, path smoothness, downside vol, vol compression, and MAX lottery factor
         rets_6m = rets[-126:] if len(rets) >= 126 else rets
-        vol_6m = float(rets_6m.std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR)) if len(rets_6m) >= 30 else None
+        vol_6m = (
+            float(rets_6m.std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR))
+            if len(rets_6m) >= 30
+            else None
+        )
         out["mom_sharpe_6m"] = (
             out["ret_6m"] / vol_6m
             if out["ret_6m"] is not None and vol_6m is not None and vol_6m > 1e-4
             else None
         )
         out["mom_sharpe_12_1"] = (
-            out["mom_12_1"] / vol_1y
-            if out["mom_12_1"] is not None and vol_1y > 1e-4
-            else None
+            out["mom_12_1"] / vol_1y if out["mom_12_1"] is not None and vol_1y > 1e-4 else None
         )
         out["ret_pos_pct_6m"] = float((rets_6m > 0).mean()) if len(rets_6m) >= 60 else None
         neg_rets = rets[rets < 0]
@@ -93,10 +95,12 @@ def price_factors(
             if len(neg_rets) >= 10
             else None
         )
-        vol_20 = float(rets[-20:].std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR)) if len(rets) >= 20 else None
-        out["vol_ratio_20_252"] = (
-            vol_20 / vol_1y if vol_20 is not None and vol_1y > 1e-6 else None
+        vol_20 = (
+            float(rets[-20:].std(ddof=1) * math.sqrt(TRADING_DAYS_YEAR))
+            if len(rets) >= 20
+            else None
         )
+        out["vol_ratio_20_252"] = vol_20 / vol_1y if vol_20 is not None and vol_1y > 1e-6 else None
         out["max_ret_20d"] = float(np.expm1(rets[-20:]).max()) if len(rets) >= 20 else None
     else:
         out["volatility_1y"] = out["max_drawdown_1y"] = out["max_1d_move"] = None
